@@ -1,12 +1,12 @@
-# Software Factory PoC (Google ADK + Antigravity SDK)
+# Basic Software Factory (Google ADK + Antigravity SDK)
 
-A proof-of-concept multi-agent software factory built with **Google ADK (`>=2.17.1`)**, the local **Google Antigravity Python SDK (`google-antigravity`)**, **Vertex AI Gemini models**, and **`uv`**.
+A basic multi-agent software factory built with **Google ADK (`>=2.17.1`)**, the local **Google Antigravity Python SDK (`google-antigravity`)**, **Vertex AI Gemini models**, and **`uv`**.
 
 Given a GitHub Issue (or a Jira ticket via optional Atlassian MCP) targeting a GitHub repository, the factory clones the repo into `.factory_workspaces/repos/`, plans a technical specification, implements code and unit tests on a dedicated `factory/<ticket-id>` branch, gates quality through a fresh-session read-only QA review loop, and opens a Draft Pull Request when QA passes.
 
-## Four-Agent Hybrid Architecture (No A2A)
+## Four-Agent Hybrid Architecture
 
-The factory keeps strictly one agent per file and coordinates everything in-process (no A2A protocol):
+The factory keeps strictly one agent per file and coordinates everything in-process:
 
 1. **Coordinator (`sw_factory/software_factory/agent.py`)**: Root ADK `LlmAgent` (`root_agent`, default `gemini-4-hydrogen`). Fetches issues (`gh` CLI or optional Atlassian MCP), clones or refreshes the target GitHub repository, and hands off to `factory_pipeline` (`SequentialAgent` + `LoopAgent(max_iterations=3)`) as a `sub_agent` so all stage events stream live in ADK Web UI and CLI; `factory_pipeline`'s `after_agent_callback` opens a Draft PR only when `qa_verdict == "PASS"`.
 2. **Team Lead (`sw_factory/software_factory/agents/team_lead.py`)**: ADK `ManagedAgent` (`google.adk.agents.ManagedAgent`, default `antigravity-preview-05-2026` on Vertex AI `global` with `environment={"type": "remote"}`). Turns the issue, repository summary, and detected stack into a crisp technical specification and acceptance criteria.
@@ -50,6 +50,14 @@ uv run factory run --issue https://github.com/<owner>/<repo>/issues/1
 ## Sample Target Repository
 
 Use **[sw-factory-sample-app-items-py](https://github.com/geshan/sw-factory-sample-app-items-py)** (a standalone FastAPI + pytest sample app) as the default Python target repo for workshop demos: fork it under your GitHub account, create an issue on your fork, and point `uv run factory run` or `adk web sw_factory` at your fork.
+
+### Example issue
+
+You can run this:
+
+```bash
+uv run factory run --issue https://github.com/geshan/sw-factory-sample-app-items-py/issues/1
+```
 
 ## Workshop Guide
 
