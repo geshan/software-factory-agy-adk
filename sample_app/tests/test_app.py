@@ -79,3 +79,83 @@ def test_api_error_responses() -> None:
 
     bad_status = client.post("/items", json={"title": "Valid", "status": "invalid"})
     assert bad_status.status_code == 422
+
+    blank_priority = client.post("/items", json={"title": "Valid", "priority": "   "})
+    assert blank_priority.status_code == 422
+
+
+def test_service_priority_filtering_and_validation() -> None:
+    store = ItemService()
+    item_default = store.create_item("Default priority")
+    assert item_default.priority == "medium"
+
+    item_high_1 = store.create_item("Urgent bug", status="todo", priority="High")
+    item_high_2 = store.create_item("Security patch", status="done", priority="high")
+    item_low = store.create_item("Refactor docs", status="todo", priority="low")
+
+    assert item_high_1.priority == "high"
+    assert len(store.list_items()) == 4
+    assert len(store.list_items(priority=None)) == 4
+    assert len(store.list_items(priority="")) == 4
+    assert len(store.list_items(priority="   ")) == 4
+
+    assert [i.id for i in store.list_items(priority="high")] == [item_high_1.id, item_high_2.id]
+    assert [i.id for i in store.list_items(priority="HIGH")] == [item_high_1.id, item_high_2.id]
+    assert [i.id for i in store.list_items(priority="low")] == [item_low.id]
+    assert store.list_items(priority="nonexistent") == []
+    assert [i.id for i in store.list_items(status="todo", priority="high")] == [item_high_1.id]
+
+    updated = store.update_item(item_low.id, priority="HIGH")
+    assert updated.priority == "high"
+    assert len(store.list_items(priority="high")) == 3
+
+    with pytest.raises(ValueError):
+        store.create_item("Empty priority", priority="  ")
+    with pytest.raises(ValueError):
+        store.update_item(item_default.id, priority="  ")
+
+
+def test_api_priority_filtering() -> None:
+    client = TestClient(app)
+
+    # Seed items with different priorities (2 high, 1 low)
+    r1 = client.post("/items", json={"title": "Outage fix", "status": "todo", "priority": "high"})
+    r2 = client.post("/items", json={"title": "DB failover", "status": "done", "priority": "high"})
+    r3 = client.post("/items", json={"title": "Update README", "status": "todo", "priority": "low"})
+    assert r1.status_code == 201
+    assert r2.status_code == 201
+    assert r3.status_code == 201
+
+    # No filter: returns all seeded items
+    all_resp = client.get("/items")
+    assert all_resp.status_code == 200
+    assert len(all_resp.json()) == 3
+
+    # Active filter: priority=high returns exactly the 2 high items
+    high_resp = client.get("/items", params={"priority": "high"})
+    assert high_resp.status_code == 200
+    high_items = high_resp.json()
+    assert len(high_items) == 2
+    assert {item["title"] for item in high_items} == {"Outage fix", "DB failover"}
+    assert all(item["priority"] == "high" for item in high_items)
+
+    # Case-insensitive query matching
+    upper_resp = client.get("/items", params={"priority": "HIGH"})
+    assert upper_resp.status_code == 200
+    assert len(upper_resp.json()) == 2
+
+    # Combined status + priority filter
+    combined_resp = client.get("/items", params={"status": "todo", "priority": "high"})
+    assert combined_resp.status_code == 200
+    assert [item["title"] for item in combined_resp.json()] == ["Outage fix"]
+
+    # Non-matching/empty result
+    none_resp = client.get("/items", params={"priority": "nonexistent_priority"})
+    assert none_resp.status_code == 200
+    assert none_resp.json() == []
+
+    # Empty priority query string is ignored safely and returns all items
+    empty_resp = client.get("/items?priority=")
+    assert empty_resp.status_code == 200
+    assert len(empty_resp.json()) == 3
+

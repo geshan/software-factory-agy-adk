@@ -17,12 +17,14 @@ class ItemCreate(BaseModel):
     title: str = Field(..., min_length=1, max_length=200)
     description: str = Field(default="", max_length=2000)
     status: ItemStatus = "todo"
+    priority: str = Field(default="medium", min_length=1, max_length=50)
 
 
 class ItemUpdate(BaseModel):
     title: str | None = Field(default=None, min_length=1, max_length=200)
     description: str | None = Field(default=None, max_length=2000)
     status: ItemStatus | None = None
+    priority: str | None = Field(default=None, min_length=1, max_length=50)
 
 
 class ItemResponse(BaseModel):
@@ -30,6 +32,7 @@ class ItemResponse(BaseModel):
     title: str
     description: str
     status: ItemStatus
+    priority: str
     created_at: str
 
 
@@ -39,8 +42,14 @@ def health() -> dict[str, str]:
 
 
 @app.get("/items", response_model=list[ItemResponse])
-def list_items(item_status: ItemStatus | None = Query(default=None, alias="status")) -> list[dict[str, object]]:
-    return [item.to_dict() for item in service.list_items(status=item_status)]
+def list_items(
+    item_status: ItemStatus | None = Query(default=None, alias="status"),
+    priority: str | None = Query(default=None),
+) -> list[dict[str, object]]:
+    return [
+        item.to_dict()
+        for item in service.list_items(status=item_status, priority=priority)
+    ]
 
 
 @app.post("/items", response_model=ItemResponse, status_code=status.HTTP_201_CREATED)
@@ -50,6 +59,7 @@ def create_item(payload: ItemCreate) -> dict[str, object]:
             title=payload.title,
             description=payload.description,
             status=payload.status,
+            priority=payload.priority,
         )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
@@ -64,6 +74,7 @@ def update_item(item_id: int, payload: ItemUpdate) -> dict[str, object]:
             title=payload.title,
             description=payload.description,
             status=payload.status,
+            priority=payload.priority,
         )
     except ItemNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
