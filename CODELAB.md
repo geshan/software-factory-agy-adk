@@ -5,7 +5,7 @@ In this hands-on workshop, you will run a 4-agent **Software Factory** proof of 
 By the end of the lab, you will:
 
 1. Understand the 4-agent hybrid architecture (`LlmAgent`, `ManagedAgent`, and two local `google-antigravity` `BaseAgent` workers) and why no A2A protocol is needed.
-2. Run the factory against the bundled `sample_app/` FastAPI service from a GitHub Issue through to a Draft Pull Request.
+2. Run the factory against the bundled `sample_apps/items/` FastAPI service from a GitHub Issue through to a Draft Pull Request.
 3. Run the factory against external Python (`uv`/`pytest`) and Node.js (`package.json`/`npm test`) repositories cloned into `.factory_workspaces/repos/`.
 
 ## Workshop Prerequisites
@@ -31,23 +31,26 @@ software-factory-agy-adk/
 ├── .env.example                     # Template for Vertex AI ADC, model IDs, workspace dir, and Jira MCP
 ├── README.md                        # Quickstart and architecture overview
 ├── CODELAB.md                       # This Cloud Shell workshop guide
-├── sample_app/                      # Bundled FastAPI + in-memory JSON service (no external DB)
-│   ├── service.py                   # Pure-Python item/task domain logic
-│   ├── main.py                      # FastAPI endpoints: GET /health, GET/POST /items, PATCH /items/{id}
-│   └── tests/test_app.py            # pytest + FastAPI TestClient suite
-├── software_factory/                # Four-agent hybrid implementation (strictly 1 agent per file)
-│   ├── __init__.py                  # Exports `agent` and `root_agent` for `adk web` / `adk run`
-│   ├── config.py                    # FactoryConfig, .env loading, Jira MCP mode, safe slug helpers
-│   ├── tools.py                     # Stack detection, git worktrees/clones, diffing, gh CLI & Jira MCP
-│   ├── cli.py                       # `factory` CLI (`check` and `run` subcommands)
-│   ├── agent.py                     # Agent 1: Root ADK LlmAgent + SequentialAgent + LoopAgent(3)
-│   └── agents/
-│       ├── team_lead.py             # Agent 2: ADK ManagedAgent (tech spec & acceptance criteria)
-│       ├── software_engineer.py     # Agent 3: ADK BaseAgent wrapping local Antigravity Agent
-│       └── qa_engineer.py           # Agent 4: ADK BaseAgent wrapping fresh read-only Antigravity Agent
-├── tests/                           # Unit & orchestration tests for config, tools, agents, and CLI
+├── sample_apps/
+│   └── items/                       # Bundled FastAPI + in-memory JSON service (no external DB)
+│       ├── README.md                # Standalone instructions to run and test `items`
+│       ├── service.py               # Pure-Python item/task domain logic
+│       ├── main.py                  # FastAPI endpoints: GET /health, GET/POST /items, PATCH /items/{id}
+│       └── tests/test_app.py        # pytest + FastAPI TestClient suite
+├── sw_factory/                      # Software Factory codebase and test suite (segregated from sample_apps)
+│   ├── software_factory/            # Four-agent hybrid implementation (strictly 1 agent per file)
+│   │   ├── __init__.py              # Exports `agent` and `root_agent` for `adk web sw_factory` / `adk run`
+│   │   ├── config.py                # FactoryConfig, .env loading, Jira MCP mode, safe slug helpers
+│   │   ├── tools.py                 # Stack detection, git worktrees/clones, diffing, gh CLI & Jira MCP
+│   │   ├── cli.py                   # `factory` CLI (`check` and `run` subcommands)
+│   │   ├── agent.py                 # Agent 1: Root ADK LlmAgent + SequentialAgent + LoopAgent(3)
+│   │   └── agents/
+│   │       ├── team_lead.py         # Agent 2: ADK ManagedAgent (tech spec & acceptance criteria)
+│   │       ├── software_engineer.py # Agent 3: ADK BaseAgent wrapping local Antigravity Agent
+│   │       └── qa_engineer.py       # Agent 4: ADK BaseAgent wrapping fresh read-only Antigravity Agent
+│   └── tests/                       # Unit & orchestration tests for config, tools, agents, and CLI
 └── .factory_workspaces/             # Gitignored runtime workspaces created during runs
-    ├── worktrees/<ticket-id>/       # Isolated git worktrees for monorepo `sample_app/` runs
+    ├── worktrees/<ticket-id>/       # Isolated git worktrees for monorepo `sample_apps/items/` runs
     └── repos/<repo-slug>/           # Cloned external Python or Node.js repositories
 ```
 
@@ -62,7 +65,7 @@ User / CLI / adk web
 [1. software_factory_coordinator (LlmAgent in agent.py)]
   - Calls fetch_github_issue (or Atlassian MCP) if a ticket reference is given
   - Calls prepare_workspace (creates worktree or clones external repo, detects stack)
-  - Invokes factory_pipeline via AgentTool
+  - Transfers to factory_pipeline (sub_agent, streaming live events)
         |
         v
 [SequentialAgent: factory_pipeline]
@@ -81,14 +84,14 @@ User / CLI / adk web
               - On VERDICT: FAIL -> returns feedback for next SWE retry (max 2 retries)
         |
         v
-Back in Coordinator (LlmAgent):
+[factory_pipeline after_agent_callback (_publish_draft_pr_if_passed)]:
   - If state["qa_verdict"] == "PASS": calls create_draft_pr (`gh pr create --draft`)
   - If still FAIL after 3 iterations: escalates QA findings to the human (NO PR opened)
 ```
 
 ### Why QA Runs in a Fresh Read-Only Session
 
-The **QA Engineer** (`software_factory/agents/qa_engineer.py`) has two deliberate safeguards:
+The **QA Engineer** (`sw_factory/software_factory/agents/qa_engineer.py`) has two deliberate safeguards:
 
 1. **Fresh Antigravity Session**: Every QA run instantiates a brand-new `google.antigravity.Agent` with no shared `conversation_id` from the Software Engineer. Sharing SWE's conversation history would bias QA into accepting SWE's assumptions ("grading its own homework").
 2. **SDK-Level Read-Only Policy**: QA configures `policy.deny("edit_file")` and `policy.deny("create_file")` on top of workspace containment. QA can read files, inspect `git diff`, and execute test commands (`uv run pytest` or `npm test`), while the SDK blocks it from editing application code or weakening tests to force a passing build.
@@ -99,7 +102,7 @@ This workshop uses two explicit permission shortcuts to keep Cloud Shell demos f
 
 ### Shortcut 1: `policy.allow_all()` in `software_engineer.py` and `qa_engineer.py`
 
-Both `software_factory/agents/software_engineer.py` and `software_factory/agents/qa_engineer.py` build `LocalAgentConfig` with:
+Both `sw_factory/software_factory/agents/software_engineer.py` and `sw_factory/software_factory/agents/qa_engineer.py` build `LocalAgentConfig` with:
 
 - **SWE**: `policies=[policy.allow_all(), *policy.workspace_only([workspace])]`
 - **QA**: `policies=[policy.allow_all(), policy.deny("edit_file"), policy.deny("create_file"), *policy.workspace_only([workspace])]`
@@ -185,7 +188,7 @@ GOOGLE_CLOUD_LOCATION=global
 
 FACTORY_MODEL=gemini-4-hydrogen
 ANTIGRAVITY_MODEL=gemini-4-hydrogen
-MANAGED_AGENT_ID=antigravity-preview-09-2026
+MANAGED_AGENT_ID=antigravity-preview-05-2026
 
 FACTORY_WORKSPACES_DIR=.factory_workspaces
 GITHUB_REPO=<YOUR_GITHUB_USERNAME>/software-factory-agy-adk
@@ -236,25 +239,25 @@ uv run factory check
 uv run pytest
 ```
 
-Confirm all tests in `tests/` and `sample_app/tests/` pass and `uv run factory check` reports your config, stack tools, `gh` status, and `root_agent` wiring.
+Confirm all tests in `sw_factory/tests/` and `sample_apps/items/tests/` pass and `uv run factory check` reports your config, stack tools, `gh` status, and `root_agent` wiring.
 
-## 4. Walkthrough A: Monorepo `sample_app/` (GitHub Issue to Draft PR)
+## 4. Walkthrough A: Monorepo `sample_apps/items/` (GitHub Issue to Draft PR)
 
-In this walkthrough, you will add a real feature to the bundled `sample_app/` FastAPI service starting from a GitHub Issue on your fork.
+In this walkthrough, you will add a real feature to the bundled `sample_apps/items/` FastAPI service starting from a GitHub Issue on your fork (see [`sample_apps/items/README.md`](sample_apps/items/README.md) to run and test the API standalone). When targeting `sample_apps/items`, the factory automatically scopes the repository summary, Antigravity SDK `workspace_only` policies, git diffs, commits, and `pytest` command strictly to `sample_apps/items/` so factory code and root factory tests are never pulled in.
 
 ### Step 4.1: Create a Sample GitHub Issue on Your Fork
 
-Create an issue in your fork describing a small, testable feature for `sample_app/`:
+Create an issue in your fork describing a small, testable feature for `sample_apps/items/`:
 
 ```bash
 gh issue create \
   --repo <YOUR_GITHUB_USERNAME>/software-factory-agy-adk \
-  --title "Add priority filtering and item summary endpoint to sample_app" \
-  --body "Enhance sample_app/service.py and sample_app/main.py with:
+  --title "Add priority filtering and item summary endpoint to sample_apps/items" \
+  --body "Enhance sample_apps/items/service.py and sample_apps/items/main.py with:
 1. Optional query parameter \`priority\` on GET /items (valid values: low, medium, high; return 422 on invalid priority if validated, or filter cleanly).
 2. DELETE /items/{item_id} endpoint returning 204 (or 404 when not found).
 3. GET /items/summary endpoint returning counts by status (open, done) and priority.
-4. Add unit and FastAPI TestClient tests in sample_app/tests/test_app.py covering all new behaviors and edge cases."
+4. Add unit and FastAPI TestClient tests in sample_apps/items/tests/test_app.py covering all new behaviors and edge cases."
 ```
 
 Note the issue number printed by `gh issue create` (for example, `#1`).
@@ -269,34 +272,34 @@ You can run Walkthrough A using either the `factory` CLI or the ADK Web UI.
 uv run factory run \
   --issue 1 \
   --repo <YOUR_GITHUB_USERNAME>/software-factory-agy-adk \
-  --target sample_app
+  --target sample_apps/items
 ```
 
 #### Option 2: Run via ADK Web UI (`adk web`)
 
 1. Start the ADK Web server in Cloud Shell:
    ```bash
-   uv run adk web --host 0.0.0.0 --port 8000
+   uv run adk web sw_factory --host 0.0.0.0 --port 8000
    ```
 2. Click **Web Preview** in Cloud Shell and select **Preview on port 8000**.
 3. Select `software_factory` from the agent dropdown.
 4. Send a prompt such as:
    ```text
-   Implement GitHub issue #1 from <YOUR_GITHUB_USERNAME>/software-factory-agy-adk in sample_app and open a Draft PR if QA passes.
+   Implement GitHub issue #1 from <YOUR_GITHUB_USERNAME>/software-factory-agy-adk in sample_apps/items and open a Draft PR if QA passes.
    ```
 
-(For an interactive terminal chat without the web UI, you can also run `uv run adk run software_factory`.)
+(For an interactive terminal chat without the web UI, you can also run `uv run adk run sw_factory/software_factory`.)
 
 ### Step 4.3: Watch the Team Lead -> SWE -> QA Loop
 
 As the pipeline executes, observe the sequence of events:
 
-1. **Workspace preparation**: `prepare_workspace` creates an isolated git worktree at `.factory_workspaces/worktrees/issue-1/` on branch `factory/issue-1` and detects `stack="python"`, `test_command="uv run pytest"`.
+1. **Workspace preparation**: `prepare_workspace` creates an isolated git worktree at `.factory_workspaces/worktrees/issue-1/` on branch `factory/issue-1`, scopes to `sample_apps/items/`, and sets `stack="python"` with `test_command="uv run pytest <worktree>/sample_apps/items/tests"` (running only the `items` test suite).
 2. **Team Lead (`ManagedAgent`)**: Produces a structured technical specification and acceptance criteria saved to `tech_spec`.
-3. **Software Engineer (`google.antigravity.Agent`)**: Edits `sample_app/service.py`, `sample_app/main.py`, and `sample_app/tests/test_app.py` inside the worktree, then runs `uv run pytest`.
-4. **QA Engineer (fresh read-only `google.antigravity.Agent`)**: Reads the diff via `get_git_diff`, checks spec adherence and test thoroughness, and runs `uv run pytest`.
+3. **Software Engineer (`google.antigravity.Agent`)**: Scoped by `policy.workspace_only` to `sample_apps/items/`, edits `service.py`, `main.py`, and `tests/test_app.py` inside the worktree, then runs the scoped `pytest` command.
+4. **QA Engineer (fresh read-only `google.antigravity.Agent`)**: Reads only the `sample_apps/items/` diff via `get_git_diff`, checks spec adherence and test thoroughness, and runs the scoped `pytest` command.
    - If QA returns `VERDICT: FAIL`, the `LoopAgent` passes `qa_feedback` back to SWE for up to 2 remediation attempts (`max_iterations=3`).
-   - If QA returns `VERDICT: PASS`, QA emits `escalate=True` to exit the loop early, and the coordinator calls `create_draft_pr`.
+   - If QA returns `VERDICT: PASS`, QA emits `escalate=True` to exit the loop early, and `factory_pipeline`'s `after_agent_callback` opens the Draft PR.
 
 ### Step 4.4: Inspect the Resulting Draft PR and Worktree
 
@@ -322,7 +325,7 @@ The same factory works against external repositories cloned into `.factory_works
 
 ### How Automatic Stack Detection Works
 
-In `software_factory/tools.py`, `detect_stack(workspace_path)` inspects the target repository root:
+In `sw_factory/software_factory/tools.py`, `detect_stack(workspace_path)` inspects the target repository root:
 
 - **Python**: Finds `pyproject.toml`, `requirements.txt`, or `*.py` files -> sets `stack="python"` and `test_command="uv run pytest"`.
 - **Node.js**: Finds `package.json` -> sets `stack="nodejs"` and `test_command="npm test"`.
@@ -386,8 +389,12 @@ uv run factory run \
 
 - **Vertex AI permission or API errors (`403` / `API has not been used`)**:
   Verify `GOOGLE_GENAI_USE_VERTEXAI=TRUE`, `GOOGLE_CLOUD_PROJECT`, and `GOOGLE_CLOUD_LOCATION=global` are set in `.env`, run `gcloud services enable aiplatform.googleapis.com --project="$GOOGLE_CLOUD_PROJECT"`, and refresh ADC with `gcloud auth application-default login`.
+- **ManagedAgent `404 Agent not found` or slow first turn**:
+  On Vertex AI (`global`), use `MANAGED_AGENT_ID=antigravity-preview-05-2026` (the `09-2026` ID targets the Gemini Developer API, not Vertex AI) and keep `environment={"type": "remote"}` on `ManagedAgent`. The first Team Lead turn can take 60 to 90 seconds while Google provisions the remote container.
+- **Antigravity SDK `Invalid rule trigger: CORTEX_MEMORY_TRIGGER_UNSPECIFIED`**:
+  This non-fatal `localharness` stderr warning appears if a Markdown rule file in `~/.gemini/config/rules/` is missing YAML frontmatter. Add `trigger: model_decision` (or `trigger: always_on`) frontmatter to that rule file to silence it.
 - **`gh` CLI errors when reading issues or creating Draft PRs**:
-  Run `gh auth status`. If running a plain-text task without GitHub access, use `--task "..."` against `sample_app` or a local repo without an `origin` remote.
+  Run `gh auth status`. If running a plain-text task without GitHub access, use `--task "..."` against `sample_apps/items` or a local repo without an `origin` remote.
 - **External Node.js repo fails `npm test` due to missing `node_modules`**:
   Install dependencies once inside the cloned workspace (`npm --prefix .factory_workspaces/repos/<repo-slug> ci`) and re-run the factory.
 - **QA fails all 3 iterations (`qa_verdict == "FAIL"`)**:

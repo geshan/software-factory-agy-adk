@@ -163,43 +163,50 @@ def test_prepare_workspace_local_worktree_reuse_reattach_and_state_reset(
     assert _git(ws_path, "rev-parse", "--abbrev-ref", "HEAD") == "factory/issue-7"
 
 
-def test_prepare_workspace_sample_app_sets_scope_subdir(
+def test_prepare_workspace_sample_app_scopes_files_tests_and_diff(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
+    """Targeting a subdirectory like sample_apps/items excludes root factory code and factory tests."""
+    mono = _init_git_repo(
+        tmp_path / "monorepo",
+        {
+            "pyproject.toml": "[project]\nname='factory'\n",
+            "software_factory/agent.py": "root_agent = None\n",
+            "tests/test_factory.py": "def test_factory(): assert True\n",
+            "sample_apps/items/main.py": "app = 'items'\n",
+            "sample_apps/items/tests/test_app.py": "def test_items(): assert True\n",
+        },
+    )
     workspaces_dir = tmp_path / "sample_ws"
     monkeypatch.setenv("FACTORY_WORKSPACES_DIR", str(workspaces_dir))
-    repo_root = Path(__file__).resolve().parent.parent
-    ticket = "test-sample-app-scope-check"
-    branch = f"factory/{ticket}"
 
-    try:
-        res = prepare_workspace(target="sample_app", ticket_id=ticket)
-        assert res["ok"] is True
-        assert res["repo_kind"] == "sample_app"
-        assert res["scope_subdir"] == "sample_app"
-        ws_path = Path(res["workspace_path"])
-        assert ws_path.exists()
-        if (ws_path / "pyproject.toml").is_file():
-            assert res["stack"] == "python"
-            assert res["test_command"] == "uv run pytest"
-    finally:
-        ws_dir = workspaces_dir / "worktrees" / ticket
-        if ws_dir.exists():
-            subprocess.run(
-                ["git", "-C", str(repo_root), "worktree", "remove", "--force", str(ws_dir)],
-                capture_output=True,
-                check=False,
-            )
-        subprocess.run(
-            ["git", "-C", str(repo_root), "worktree", "prune"],
-            capture_output=True,
-            check=False,
-        )
-        subprocess.run(
-            ["git", "-C", str(repo_root), "branch", "-D", branch],
-            capture_output=True,
-            check=False,
-        )
+    ctx = SimpleNamespace(state={})
+    res = prepare_workspace(
+        target=str(mono / "sample_apps" / "items"),
+        ticket_id="items-scope-1",
+        tool_context=ctx,
+    )
+    assert res["ok"] is True, res
+    ws_path = Path(res["workspace_path"])
+    scoped_path = Path(res["scoped_workspace_path"])
+    assert res["scope_subdir"] == "sample_apps/items"
+    assert scoped_path == (ws_path / "sample_apps" / "items").resolve()
+    assert res["stack"] == "python"
+    assert res["test_command"] == f"uv run pytest {scoped_path / 'tests'}"
+    assert ctx.state["scoped_workspace_path"] == str(scoped_path)
+
+    # Summary only lists sample_apps/items files, never factory code or root factory tests.
+    assert "main.py" in res["repo_summary"]
+    assert "tests/" in res["repo_summary"]
+    assert "software_factory" not in res["repo_summary"]
+    assert "test_factory.py" not in res["repo_summary"]
+
+    # Scoped git diff ignores edits outside sample_apps/items/.
+    (ws_path / "tests" / "test_factory.py").write_text("# modified factory test\n", encoding="utf-8")
+    (ws_path / "sample_apps" / "items" / "main.py").write_text("app = 'items-v2'\n", encoding="utf-8")
+    scoped_diff = get_git_diff(ws_path, base_ref=res["base_ref"], scope_subdir="sample_apps/items")
+    assert "items-v2" in scoped_diff
+    assert "test_factory.py" not in scoped_diff
 
 
 def test_prepare_workspace_remote_file_clone_and_refresh(

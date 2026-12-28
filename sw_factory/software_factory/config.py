@@ -12,7 +12,7 @@ from dotenv import load_dotenv
 
 DEFAULT_LOCATION = "global"
 DEFAULT_MODEL = "gemini-4-hydrogen"
-DEFAULT_MANAGED_AGENT_ID = "antigravity-preview-09-2026"
+DEFAULT_MANAGED_AGENT_ID = "antigravity-preview-05-2026"
 DEFAULT_WORKSPACES_DIR = ".factory_workspaces"
 
 _SLUG_UNSAFE_RE = re.compile(r"[^a-z0-9._-]+")

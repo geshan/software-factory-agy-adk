@@ -41,7 +41,7 @@ def test_load_config_defaults(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -
     assert cfg.location == DEFAULT_LOCATION == "global"
     assert cfg.factory_model == DEFAULT_MODEL == "gemini-4-hydrogen"
     assert cfg.antigravity_model == DEFAULT_MODEL == "gemini-4-hydrogen"
-    assert cfg.managed_agent_id == DEFAULT_MANAGED_AGENT_ID == "antigravity-preview-09-2026"
+    assert cfg.managed_agent_id == DEFAULT_MANAGED_AGENT_ID == "antigravity-preview-05-2026"
     assert cfg.workspaces_dir == (tmp_path / ".factory_workspaces").resolve()
     assert cfg.jira_mcp_mode() == "none"
 

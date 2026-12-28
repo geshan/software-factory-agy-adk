@@ -2,21 +2,26 @@
 
 from __future__ import annotations
 
+import logging
 import re
 from collections.abc import AsyncGenerator, Callable
+from pathlib import Path
 from typing import Any, Literal
 
 from google.adk.agents import BaseAgent
 from google.adk.agents.invocation_context import InvocationContext
+from google.adk.agents.run_config import StreamingMode
 from google.adk.events import Event, EventActions
-from google.antigravity import Agent, LocalAgentConfig
+from google.antigravity import Agent, LocalAgentConfig, types as agy_types
 from google.antigravity.hooks import policy
 from google.genai.types import Content, Part
 from pydantic import Field
 
 from ..config import FactoryConfig
 from ..tools import get_git_diff
+from .software_engineer import _format_tool_call_progress
 
+logger = logging.getLogger(__name__)
 _VERDICT_RE = re.compile(r"\bVERDICT:\s*([A-Za-z]+)\b")
 
 
@@ -42,6 +47,7 @@ class QaEngineerAgent(BaseAgent):
         base_ref = str(state.get("base_ref", "")).strip()
         stack = str(state.get("stack", "unknown")).strip() or "unknown"
         test_command = str(state.get("test_command", "")).strip()
+        scope_subdir = str(state.get("scope_subdir", "")).strip()
         swe_summary = str(state.get("swe_summary", "")).strip()
 
         if not tech_spec or swe_error or not workspace:
@@ -68,10 +74,19 @@ class QaEngineerAgent(BaseAgent):
             )
             return
 
-        diff_context = get_git_diff(workspace, base_ref)
+        diff_context = get_git_diff(workspace, base_ref, scope_subdir=scope_subdir)
+        agent_workspace = str(state.get("scoped_workspace_path", "")).strip() or (
+            str((Path(workspace) / scope_subdir).resolve()) if scope_subdir else workspace
+        )
+        scope_note = (
+            f"Only inspect files and run tests scoped to `{scope_subdir}/`; ignore files outside it.\n"
+            if scope_subdir
+            else ""
+        )
         system_instructions = (
             "You are an independent QA Engineer reviewing changes in an isolated workspace.\n"
             "You have read-only file access and command execution to run tests.\n"
+            f"{scope_note}"
             "Verify specification adherence, edge cases, and qualitative test thoroughness.\n"
             "Do not modify source or test files. End your response with `VERDICT: PASS` or `VERDICT: FAIL`."
         )
@@ -82,13 +97,13 @@ class QaEngineerAgent(BaseAgent):
             project=self.config.project,
             location=self.config.location,
             model=self.config.antigravity_model,
-            workspaces=[workspace],
+            workspaces=[agent_workspace],
             system_instructions=system_instructions,
             policies=[
                 policy.allow_all(),
                 policy.deny("edit_file"),
                 policy.deny("create_file"),
-                *policy.workspace_only([workspace]),
+                *policy.workspace_only([agent_workspace]),
             ],
         )
 
@@ -106,14 +121,56 @@ class QaEngineerAgent(BaseAgent):
             "5. List concrete defects if any, and end with a final line: VERDICT: PASS or VERDICT: FAIL."
         )
 
+        sse_enabled = (
+            ctx.run_config is not None
+            and ctx.run_config.streaming_mode == StreamingMode.SSE
+        )
+        logger.info("QA Engineer fresh read-only review starting in %s", agent_workspace)
+        yield Event(
+            invocation_id=ctx.invocation_id,
+            author=self.name,
+            branch=ctx.branch,
+            content=Content(
+                role="model",
+                parts=[Part(text=f"Starting fresh read-only review in {agent_workspace}...")],
+            ),
+        )
+
         try:
             async with self.agent_factory(agy_config) as agy_agent:
                 response = await agy_agent.chat(prompt)
-                qa_output = (await response.text()).strip()
+                if hasattr(response, "chunks"):
+                    streamed_parts: list[str] = []
+                    async for chunk in response.chunks:
+                        if isinstance(chunk, agy_types.ToolCall):
+                            progress = _format_tool_call_progress(chunk)
+                            logger.info("QA Engineer %s", progress)
+                            yield Event(
+                                invocation_id=ctx.invocation_id,
+                                author=self.name,
+                                branch=ctx.branch,
+                                content=Content(role="model", parts=[Part(text=progress)]),
+                            )
+                        elif isinstance(chunk, agy_types.Text) and chunk.text:
+                            streamed_parts.append(chunk.text)
+                            if sse_enabled:
+                                yield Event(
+                                    invocation_id=ctx.invocation_id,
+                                    author=self.name,
+                                    branch=ctx.branch,
+                                    partial=True,
+                                    content=Content(role="model", parts=[Part(text=chunk.text)]),
+                                )
+                    qa_output = "".join(streamed_parts).strip()
+                    if not qa_output:
+                        qa_output = (await response.text()).strip()
+                else:
+                    qa_output = (await response.text()).strip()
         except Exception as exc:
             qa_output = f"VERDICT: FAIL\nQA execution failed: {exc}"
 
         verdict = parse_qa_verdict(qa_output)
+        logger.info("QA Engineer review completed with VERDICT: %s", verdict)
         yield Event(
             invocation_id=ctx.invocation_id,
             author=self.name,

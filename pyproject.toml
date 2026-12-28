@@ -25,8 +25,8 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
-packages = ["software_factory"]
+packages = ["sw_factory/software_factory"]
 
 [tool.pytest.ini_options]
-testpaths = ["tests", "sample_app/tests"]
-pythonpath = ["."]
+testpaths = ["sw_factory/tests", "sample_apps/items/tests"]
+pythonpath = [".", "sw_factory"]
