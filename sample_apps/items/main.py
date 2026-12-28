@@ -5,7 +5,7 @@ from typing import Literal
 from fastapi import FastAPI, HTTPException, Query, status
 from pydantic import BaseModel, Field
 
-from sample_app.service import ItemNotFoundError, ItemService
+from sample_apps.items.service import ItemNotFoundError, ItemService
 
 ItemStatus = Literal["todo", "in_progress", "done"]
 

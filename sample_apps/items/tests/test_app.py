@@ -3,8 +3,8 @@ from __future__ import annotations
 import pytest
 from fastapi.testclient import TestClient
 
-from sample_app.main import app, service
-from sample_app.service import ItemNotFoundError, ItemService
+from sample_apps.items.main import app, service
+from sample_apps.items.service import ItemNotFoundError, ItemService
 
 
 @pytest.fixture(autouse=True)

@@ -10,17 +10,17 @@ from google.adk.agents import LlmAgent, LoopAgent, ManagedAgent, SequentialAgent
 from google.adk.agents.callback_context import CallbackContext
 from google.adk.agents.invocation_context import InvocationContext
 from google.adk.agents.readonly_context import ReadonlyContext
+from google.adk.agents.run_config import RunConfig, StreamingMode
 from google.adk.events import Event
 from google.adk.models.base_llm import BaseLlm
 from google.adk.runners import InMemoryRunner
 from google.adk.sessions import InMemorySessionService
-from google.adk.tools.agent_tool import AgentTool
 from google.adk.tools.mcp_tool import McpToolset
-from google.antigravity import LocalAgentConfig
+from google.antigravity import LocalAgentConfig, types as agy_types
 from google.antigravity.hooks.policy import Decision
 from google.genai.types import Content, Part
 
-from software_factory.agent import build_root_agent
+from software_factory.agent import _publish_draft_pr_if_passed, build_root_agent
 from software_factory.agents import (
     QaEngineerAgent,
     SoftwareEngineerAgent,
@@ -91,7 +91,8 @@ async def test_team_lead_managed_agent_and_after_callback_scoping() -> None:
     team_lead = build_team_lead_agent(cfg)
     assert isinstance(team_lead, ManagedAgent)
     assert team_lead.name == "team_lead"
-    assert team_lead.agent_id == "antigravity-preview-09-2026"
+    assert team_lead.agent_id == "antigravity-preview-05-2026"
+    assert team_lead.environment == {"type": "remote"}
 
     # Instruction callable formats stack, test command, and scope guidance.
     ro_ctx_inv = await _make_invocation_context(
@@ -100,15 +101,16 @@ async def test_team_lead_managed_agent_and_after_callback_scoping() -> None:
             "ticket_summary": "Add GET /stats",
             "repo_summary": "Stack: python",
             "stack": "python",
-            "test_command": "uv run pytest",
-            "scope_subdir": "sample_app",
+            "test_command": "uv run pytest /tmp/ws/sample_apps/items/tests",
+            "scope_subdir": "sample_apps/items",
             "workspace_path": "/tmp/ws",
+            "scoped_workspace_path": "/tmp/ws/sample_apps/items",
         },
     )
     rendered = team_lead.instruction(ReadonlyContext(ro_ctx_inv))
     assert "Add GET /stats" in rendered
-    assert "uv run pytest" in rendered
-    assert "sample_app/" in rendered
+    assert "uv run pytest /tmp/ws/sample_apps/items/tests" in rendered
+    assert "sample_apps/items/" in rendered
 
     # Callback captures only latest non-partial, non-thought team_lead text in current invocation_id.
     events = [
@@ -178,6 +180,8 @@ async def test_swe_fails_closed_without_sdk_when_missing_state() -> None:
 @pytest.mark.anyio
 async def test_swe_configures_local_agent_policies_and_workspace(tmp_path: Path) -> None:
     ws = _init_git_repo(tmp_path / "ws")
+    scoped_ws = ws / "sample_apps" / "items"
+    scoped_ws.mkdir(parents=True)
     calls: list[dict[str, Any]] = []
     swe = SoftwareEngineerAgent(
         name="software_engineer",
@@ -190,15 +194,17 @@ async def test_swe_configures_local_agent_policies_and_workspace(tmp_path: Path)
         {
             "tech_spec": "Add /items/{id} DELETE",
             "workspace_path": str(ws),
+            "scoped_workspace_path": str(scoped_ws),
             "stack": "python",
-            "test_command": "uv run pytest",
-            "scope_subdir": "sample_app",
+            "test_command": f"uv run pytest {scoped_ws / 'tests'}",
+            "scope_subdir": "sample_apps/items",
             "qa_feedback": "Fix 404 edge case",
             "loop_iteration": 1,
         },
     )
     events = [ev async for ev in swe.run_async(ctx)]
-    assert len(events) == 1
+    assert len(events) == 2
+    assert "Starting iteration 2" in events[0].content.parts[0].text
     assert len(calls) == 1
 
     agy_cfg: LocalAgentConfig = calls[0]["config"]
@@ -206,7 +212,7 @@ async def test_swe_configures_local_agent_policies_and_workspace(tmp_path: Path)
     assert agy_cfg.project == "my-proj"
     assert agy_cfg.location == "global"
     assert agy_cfg.model == "gemini-4-hydrogen"
-    assert agy_cfg.workspaces == [str(ws)]
+    assert agy_cfg.workspaces == [str(scoped_ws.resolve())]
 
     policy_names = {(p.tool, p.decision, p.name) for p in agy_cfg.policies or []}
     assert ("*", Decision.APPROVE, "allow_all") in policy_names
@@ -215,7 +221,7 @@ async def test_swe_configures_local_agent_policies_and_workspace(tmp_path: Path)
     assert ("view_file", Decision.DENY, "workspace_only") in policy_names
 
     assert "Fix 404 edge case" in calls[0]["prompt"]
-    assert events[0].actions.state_delta == {
+    assert events[-1].actions.state_delta == {
         "loop_iteration": 2,
         "swe_summary": "Implemented feature + tests.",
         "swe_error": "",
@@ -260,7 +266,10 @@ async def test_qa_fails_closed_when_spec_missing_or_swe_errored(tmp_path: Path) 
 @pytest.mark.anyio
 async def test_qa_uses_fresh_read_only_session_per_run(tmp_path: Path) -> None:
     ws = _init_git_repo(tmp_path / "qa_ws")
-    (ws / "app.py").write_text("x = 2\n", encoding="utf-8")
+    scoped_ws = ws / "sample_apps" / "items"
+    scoped_ws.mkdir(parents=True)
+    (ws / "root_factory.py").write_text("SECRET = 1\n", encoding="utf-8")
+    (scoped_ws / "app.py").write_text("x = 2\n", encoding="utf-8")
 
     calls: list[dict[str, Any]] = []
     qa = QaEngineerAgent(
@@ -274,9 +283,11 @@ async def test_qa_uses_fresh_read_only_session_per_run(tmp_path: Path) -> None:
         {
             "tech_spec": "Update x to 2",
             "workspace_path": str(ws),
+            "scoped_workspace_path": str(scoped_ws),
+            "scope_subdir": "sample_apps/items",
             "base_ref": "main",
             "stack": "python",
-            "test_command": "uv run pytest",
+            "test_command": f"uv run pytest {scoped_ws / 'tests'}",
             "swe_summary": "Updated app.py",
         },
         invocation_id="inv-1",
@@ -286,21 +297,24 @@ async def test_qa_uses_fresh_read_only_session_per_run(tmp_path: Path) -> None:
         {
             "tech_spec": "Update x to 2",
             "workspace_path": str(ws),
+            "scoped_workspace_path": str(scoped_ws),
+            "scope_subdir": "sample_apps/items",
             "base_ref": "main",
             "stack": "python",
-            "test_command": "uv run pytest",
+            "test_command": f"uv run pytest {scoped_ws / 'tests'}",
             "swe_summary": "Updated app.py",
         },
         invocation_id="inv-2",
     )
 
-    ev1 = [ev async for ev in qa.run_async(ctx1)][0]
-    ev2 = [ev async for ev in qa.run_async(ctx2)][0]
+    ev1 = [ev async for ev in qa.run_async(ctx1)][-1]
+    ev2 = [ev async for ev in qa.run_async(ctx2)][-1]
 
     assert len(calls) == 2
     assert calls[0]["instance"] is not calls[1]["instance"]
     assert calls[0]["config"].conversation_id is None
     assert calls[1]["config"].conversation_id is None
+    assert calls[0]["config"].workspaces == [str(scoped_ws.resolve())]
 
     policies = calls[0]["config"].policies or []
     assert any(p.tool == "edit_file" and p.decision == Decision.DENY and p.name == "" for p in policies)
@@ -308,6 +322,7 @@ async def test_qa_uses_fresh_read_only_session_per_run(tmp_path: Path) -> None:
     assert any(p.tool == "*" and p.decision == Decision.APPROVE and p.name == "allow_all" for p in policies)
     assert any(p.name == "workspace_only" for p in policies)
     assert "x = 2" in calls[0]["prompt"]
+    assert "root_factory.py" not in calls[0]["prompt"]
 
     assert ev1.actions.escalate is True
     assert ev1.actions.state_delta["qa_verdict"] == "PASS"
@@ -428,10 +443,11 @@ def test_build_root_agent_structure_and_optional_mcp() -> None:
     assert plain_root.model == "gemini-4-hydrogen"
     assert not any(isinstance(t, McpToolset) for t in plain_root.tools)
 
-    agent_tools = [t for t in plain_root.tools if isinstance(t, AgentTool)]
-    assert len(agent_tools) == 1
-    pipeline = agent_tools[0].agent
+    assert len(plain_root.sub_agents) == 1
+    pipeline = plain_root.sub_agents[0]
     assert isinstance(pipeline, SequentialAgent)
+    assert pipeline.name == "factory_pipeline"
+    assert pipeline.after_agent_callback is _publish_draft_pr_if_passed
     assert [a.name for a in pipeline.sub_agents] == ["team_lead", "swe_qa_loop"]
     qa_loop = pipeline.sub_agents[1]
     assert isinstance(qa_loop, LoopAgent)
@@ -440,3 +456,91 @@ def test_build_root_agent_structure_and_optional_mcp() -> None:
 
     mcp_root = build_root_agent(FactoryConfig(atlassian_mcp_url="https://mcp.example.com/sse"))
     assert any(isinstance(t, McpToolset) for t in mcp_root.tools)
+
+
+@pytest.mark.anyio
+async def test_swe_streams_tool_calls_and_sse_chunks(tmp_path: Path) -> None:
+    ws = _init_git_repo(tmp_path / "stream_ws")
+
+    class _StreamingFakeResponse:
+        @property
+        def chunks(self):
+            async def _gen():
+                yield agy_types.ToolCall(name="edit_file", args={"path": "sample_apps/items/main.py"})
+                yield agy_types.ToolCall(name="run_command", args={"CommandLine": "uv run pytest"})
+                yield agy_types.Text(step_index=1, text="Implemented ")
+                yield agy_types.Text(step_index=1, text="and tested.")
+
+            return _gen()
+
+        async def text(self) -> str:
+            return "Implemented and tested."
+
+    class _StreamingFakeAgent:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+            return None
+
+        async def chat(self, prompt: str) -> _StreamingFakeResponse:
+            return _StreamingFakeResponse()
+
+    swe = SoftwareEngineerAgent(
+        name="software_engineer",
+        config=FactoryConfig(),
+        agent_factory=lambda cfg: _StreamingFakeAgent(),
+    )
+    ctx = await _make_invocation_context(
+        swe,
+        {"tech_spec": "Add filter", "workspace_path": str(ws), "stack": "python", "test_command": "uv run pytest"},
+    )
+    ctx.run_config = RunConfig(streaming_mode=StreamingMode.SSE)
+    events = [ev async for ev in swe.run_async(ctx)]
+
+    texts = [ev.content.parts[0].text for ev in events if ev.content and ev.content.parts]
+    assert any("[tool] edit_file: sample_apps/items/main.py" in t for t in texts)
+    assert any("[tool] run_command: uv run pytest" in t for t in texts)
+    assert [ev.content.parts[0].text for ev in events if ev.partial] == ["Implemented ", "and tested."]
+    assert events[-1].partial is not True
+    assert events[-1].actions.state_delta["swe_summary"] == "Implemented and tested."
+
+
+def test_publish_draft_pr_callback_gates_on_qa_verdict(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    called: list[dict[str, Any]] = []
+
+    def fake_create_draft_pr(**kwargs: Any) -> dict[str, Any]:
+        called.append(kwargs)
+        return {"ok": True, "url": "https://github.com/acme/repo/pull/7", "branch": "factory/task-1", "draft": True}
+
+    monkeypatch.setattr("software_factory.agent.create_draft_pr", fake_create_draft_pr)
+
+    fail_ctx = SimpleNamespace(
+        state={
+            "qa_verdict": "FAIL",
+            "qa_feedback": "Missing test case",
+            "workspace_path": str(tmp_path),
+            "branch": "factory/task-1",
+            "ticket_id": "task-1",
+        }
+    )
+    fail_content = _publish_draft_pr_if_passed(fail_ctx)
+    assert called == []
+    assert "No Draft PR was opened" in fail_content.parts[0].text
+    assert fail_ctx.state["pr_result"]["ok"] is False
+
+    pass_ctx = SimpleNamespace(
+        state={
+            "qa_verdict": "PASS",
+            "qa_feedback": "VERDICT: PASS",
+            "swe_summary": "Added priority filter",
+            "workspace_path": str(tmp_path),
+            "branch": "factory/task-1",
+            "ticket_id": "task-1",
+            "ticket_summary": "Add priority filtering",
+        }
+    )
+    pass_content = _publish_draft_pr_if_passed(pass_ctx)
+    assert len(called) == 1
+    assert "https://github.com/acme/repo/pull/7" in pass_content.parts[0].text
+    assert pass_ctx.state["pr_result"]["ok"] is True
