@@ -107,14 +107,16 @@ def test_summarize_repo_handles_files_and_missing_dir(tmp_path: Path) -> None:
     assert "does not exist" in summarize_repo(tmp_path / "missing")
 
 
-def test_prepare_workspace_local_worktree_reuse_reattach_and_state_reset(
+def test_prepare_workspace_remote_file_clone_refresh_and_state_reset(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    repo = _init_git_repo(
-        tmp_path / "ext_repo",
-        {"package.json": '{"name": "ext-node"}\n', "index.js": "console.log(1);\n"},
-    )
-    workspaces_dir = tmp_path / "workspaces"
+    seed = _init_git_repo(tmp_path / "seed", {"pyproject.toml": "[project]\nname='remote'\n"})
+    bare_dir = tmp_path / "org"
+    bare_dir.mkdir()
+    bare = bare_dir / "remote-app.git"
+    subprocess.run(["git", "clone", "--bare", str(seed), str(bare)], check=True, capture_output=True)
+
+    workspaces_dir = tmp_path / "ws"
     monkeypatch.setenv("FACTORY_WORKSPACES_DIR", str(workspaces_dir))
 
     ctx = SimpleNamespace(
@@ -128,20 +130,16 @@ def test_prepare_workspace_local_worktree_reuse_reattach_and_state_reset(
         }
     )
 
-    first = prepare_workspace(target=str(repo), ticket_id="Issue 7", tool_context=ctx)
+    first = prepare_workspace(repo=f"file://{bare}", ticket_id="issue-1", tool_context=ctx)
     assert first["ok"] is True
-    ws_path = Path(first["workspace_path"])
-    assert ws_path == (workspaces_dir / "worktrees" / "issue-7").resolve()
-    assert first["branch"] == "factory/issue-7"
-    assert first["base_ref"] == "main"
-    assert first["stack"] == "nodejs"
-    assert first["test_command"] == "npm test"
-    assert first["repo_kind"] == "local"
-    assert first["scope_subdir"] == ""
-    assert (ws_path / "index.js").is_file()
+    clone_path = Path(first["workspace_path"])
+    assert clone_path == (workspaces_dir / "repos" / "org-remote-app").resolve()
+    assert first["branch"] == "factory/issue-1"
+    assert first["stack"] == "python"
+    assert first["test_command"] == "uv run pytest"
 
     # Verify per-run state reset + populated workspace keys.
-    assert ctx.state["workspace_path"] == str(ws_path)
+    assert ctx.state["workspace_path"] == str(clone_path)
     assert ctx.state["tech_spec"] == ""
     assert ctx.state["swe_summary"] == ""
     assert ctx.state["qa_verdict"] == ""
@@ -149,93 +147,13 @@ def test_prepare_workspace_local_worktree_reuse_reattach_and_state_reset(
     assert ctx.state["loop_iteration"] == 0
     assert ctx.state["swe_error"] == ""
 
-    # Calling again reuses the existing worktree cleanly.
-    second = prepare_workspace(target=str(repo), ticket_id="Issue 7")
-    assert second["ok"] is True
-    assert Path(second["workspace_path"]) == ws_path
-
-    # Remove the worktree directory while leaving branch factory/issue-7 intact, then re-attach.
-    _git(repo, "worktree", "remove", "--force", str(ws_path))
-    assert not ws_path.exists()
-    reattached = prepare_workspace(target=str(repo), ticket_id="Issue 7")
-    assert reattached["ok"] is True
-    assert ws_path.exists()
-    assert _git(ws_path, "rev-parse", "--abbrev-ref", "HEAD") == "factory/issue-7"
-
-
-def test_prepare_workspace_sample_app_scopes_files_tests_and_diff(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    """Targeting a subdirectory like sample_apps/items excludes root factory code and factory tests."""
-    mono = _init_git_repo(
-        tmp_path / "monorepo",
-        {
-            "pyproject.toml": "[project]\nname='factory'\n",
-            "software_factory/agent.py": "root_agent = None\n",
-            "tests/test_factory.py": "def test_factory(): assert True\n",
-            "sample_apps/items/main.py": "app = 'items'\n",
-            "sample_apps/items/tests/test_app.py": "def test_items(): assert True\n",
-        },
-    )
-    workspaces_dir = tmp_path / "sample_ws"
-    monkeypatch.setenv("FACTORY_WORKSPACES_DIR", str(workspaces_dir))
-
-    ctx = SimpleNamespace(state={})
-    res = prepare_workspace(
-        target=str(mono / "sample_apps" / "items"),
-        ticket_id="items-scope-1",
-        tool_context=ctx,
-    )
-    assert res["ok"] is True, res
-    ws_path = Path(res["workspace_path"])
-    scoped_path = Path(res["scoped_workspace_path"])
-    assert res["scope_subdir"] == "sample_apps/items"
-    assert scoped_path == (ws_path / "sample_apps" / "items").resolve()
-    assert res["stack"] == "python"
-    assert res["test_command"] == f"uv run pytest {scoped_path / 'tests'}"
-    assert ctx.state["scoped_workspace_path"] == str(scoped_path)
-
-    # Summary only lists sample_apps/items files, never factory code or root factory tests.
-    assert "main.py" in res["repo_summary"]
-    assert "tests/" in res["repo_summary"]
-    assert "software_factory" not in res["repo_summary"]
-    assert "test_factory.py" not in res["repo_summary"]
-
-    # Scoped git diff ignores edits outside sample_apps/items/.
-    (ws_path / "tests" / "test_factory.py").write_text("# modified factory test\n", encoding="utf-8")
-    (ws_path / "sample_apps" / "items" / "main.py").write_text("app = 'items-v2'\n", encoding="utf-8")
-    scoped_diff = get_git_diff(ws_path, base_ref=res["base_ref"], scope_subdir="sample_apps/items")
-    assert "items-v2" in scoped_diff
-    assert "test_factory.py" not in scoped_diff
-
-
-def test_prepare_workspace_remote_file_clone_and_refresh(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    seed = _init_git_repo(tmp_path / "seed", {"pyproject.toml": "[project]\nname='remote'\n"})
-    bare_dir = tmp_path / "org"
-    bare_dir.mkdir()
-    bare = bare_dir / "remote-app.git"
-    subprocess.run(["git", "clone", "--bare", str(seed), str(bare)], check=True, capture_output=True)
-
-    workspaces_dir = tmp_path / "ws"
-    monkeypatch.setenv("FACTORY_WORKSPACES_DIR", str(workspaces_dir))
-
-    first = prepare_workspace(target=f"file://{bare}", ticket_id="rem-1")
-    assert first["ok"] is True
-    clone_path = Path(first["workspace_path"])
-    assert clone_path == (workspaces_dir / "repos" / "org-remote-app").resolve()
-    assert first["branch"] == "factory/rem-1"
-    assert first["stack"] == "python"
-    assert first["scope_subdir"] == ""
-
     # Advance remote default branch and ensure re-running prepare_workspace fetches and resets.
     (seed / "new_from_remote.py").write_text("VALUE = 42\n", encoding="utf-8")
     _git(seed, "add", "-A")
     _git(seed, "commit", "-m", "remote update")
     _git(seed, "push", str(bare), "main")
 
-    refreshed = prepare_workspace(target=f"file://{bare}", ticket_id="rem-1")
+    refreshed = prepare_workspace(repo=f"file://{bare}", ticket_id="issue-1")
     assert refreshed["ok"] is True
     assert (clone_path / "new_from_remote.py").is_file()
 
@@ -258,20 +176,27 @@ def test_prepare_workspace_github_shorthand_uses_gh_clone(
         return subprocess.run(args, cwd=cwd, capture_output=True, text=True, timeout=timeout, check=False)
 
     monkeypatch.setattr("software_factory.tools._run_cmd", fake_run)
-    res = prepare_workspace(target="acme/widget", ticket_id="gh-10")
+    res = prepare_workspace(repo="acme/widget", ticket_id="issue-10")
     assert res["ok"] is True
     assert res["repo_kind"] == "github"
     assert res["stack"] == "nodejs"
+    assert res["test_command"] == "npm test"
     assert any(cmd[:3] == ["gh", "repo", "clone"] for cmd in calls)
 
 
-def test_prepare_workspace_rejects_non_git_dir(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_prepare_workspace_requires_github_or_remote_repo(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.delenv("GITHUB_REPO", raising=False)
     monkeypatch.setenv("FACTORY_WORKSPACES_DIR", str(tmp_path / "ws"))
-    plain = tmp_path / "not_a_repo"
-    plain.mkdir()
-    res = prepare_workspace(target=str(plain), ticket_id="t1")
-    assert res["ok"] is False
-    assert "not a git repository" in res["error"]
+
+    missing = prepare_workspace(repo="", ticket_id="issue-1")
+    assert missing["ok"] is False
+    assert "GitHub repository" in missing["error"]
+
+    local_dir = tmp_path / "local_only"
+    local_dir.mkdir()
+    local_res = prepare_workspace(repo=str(local_dir), ticket_id="issue-1")
+    assert local_res["ok"] is False
+    assert "Unsupported repository target" in local_res["error"]
 
 
 def test_get_git_diff_covers_committed_working_tree_and_untracked(tmp_path: Path) -> None:

@@ -94,23 +94,21 @@ async def test_team_lead_managed_agent_and_after_callback_scoping() -> None:
     assert team_lead.agent_id == "antigravity-preview-05-2026"
     assert team_lead.environment == {"type": "remote"}
 
-    # Instruction callable formats stack, test command, and scope guidance.
+    # Instruction callable formats stack, test command, and workspace path.
     ro_ctx_inv = await _make_invocation_context(
         team_lead,
         {
             "ticket_summary": "Add GET /stats",
             "repo_summary": "Stack: python",
             "stack": "python",
-            "test_command": "uv run pytest /tmp/ws/sample_apps/items/tests",
-            "scope_subdir": "sample_apps/items",
+            "test_command": "uv run pytest",
             "workspace_path": "/tmp/ws",
-            "scoped_workspace_path": "/tmp/ws/sample_apps/items",
         },
     )
     rendered = team_lead.instruction(ReadonlyContext(ro_ctx_inv))
     assert "Add GET /stats" in rendered
-    assert "uv run pytest /tmp/ws/sample_apps/items/tests" in rendered
-    assert "sample_apps/items/" in rendered
+    assert "uv run pytest" in rendered
+    assert "/tmp/ws" in rendered
 
     # Callback captures only latest non-partial, non-thought team_lead text in current invocation_id.
     events = [
@@ -180,8 +178,6 @@ async def test_swe_fails_closed_without_sdk_when_missing_state() -> None:
 @pytest.mark.anyio
 async def test_swe_configures_local_agent_policies_and_workspace(tmp_path: Path) -> None:
     ws = _init_git_repo(tmp_path / "ws")
-    scoped_ws = ws / "sample_apps" / "items"
-    scoped_ws.mkdir(parents=True)
     calls: list[dict[str, Any]] = []
     swe = SoftwareEngineerAgent(
         name="software_engineer",
@@ -194,10 +190,8 @@ async def test_swe_configures_local_agent_policies_and_workspace(tmp_path: Path)
         {
             "tech_spec": "Add /items/{id} DELETE",
             "workspace_path": str(ws),
-            "scoped_workspace_path": str(scoped_ws),
             "stack": "python",
-            "test_command": f"uv run pytest {scoped_ws / 'tests'}",
-            "scope_subdir": "sample_apps/items",
+            "test_command": "uv run pytest",
             "qa_feedback": "Fix 404 edge case",
             "loop_iteration": 1,
         },
@@ -212,7 +206,7 @@ async def test_swe_configures_local_agent_policies_and_workspace(tmp_path: Path)
     assert agy_cfg.project == "my-proj"
     assert agy_cfg.location == "global"
     assert agy_cfg.model == "gemini-4-hydrogen"
-    assert agy_cfg.workspaces == [str(scoped_ws.resolve())]
+    assert agy_cfg.workspaces == [str(ws.resolve())]
 
     policy_names = {(p.tool, p.decision, p.name) for p in agy_cfg.policies or []}
     assert ("*", Decision.APPROVE, "allow_all") in policy_names
@@ -266,10 +260,7 @@ async def test_qa_fails_closed_when_spec_missing_or_swe_errored(tmp_path: Path) 
 @pytest.mark.anyio
 async def test_qa_uses_fresh_read_only_session_per_run(tmp_path: Path) -> None:
     ws = _init_git_repo(tmp_path / "qa_ws")
-    scoped_ws = ws / "sample_apps" / "items"
-    scoped_ws.mkdir(parents=True)
-    (ws / "root_factory.py").write_text("SECRET = 1\n", encoding="utf-8")
-    (scoped_ws / "app.py").write_text("x = 2\n", encoding="utf-8")
+    (ws / "app.py").write_text("x = 2\n", encoding="utf-8")
 
     calls: list[dict[str, Any]] = []
     qa = QaEngineerAgent(
@@ -283,11 +274,9 @@ async def test_qa_uses_fresh_read_only_session_per_run(tmp_path: Path) -> None:
         {
             "tech_spec": "Update x to 2",
             "workspace_path": str(ws),
-            "scoped_workspace_path": str(scoped_ws),
-            "scope_subdir": "sample_apps/items",
             "base_ref": "main",
             "stack": "python",
-            "test_command": f"uv run pytest {scoped_ws / 'tests'}",
+            "test_command": "uv run pytest",
             "swe_summary": "Updated app.py",
         },
         invocation_id="inv-1",
@@ -297,11 +286,9 @@ async def test_qa_uses_fresh_read_only_session_per_run(tmp_path: Path) -> None:
         {
             "tech_spec": "Update x to 2",
             "workspace_path": str(ws),
-            "scoped_workspace_path": str(scoped_ws),
-            "scope_subdir": "sample_apps/items",
             "base_ref": "main",
             "stack": "python",
-            "test_command": f"uv run pytest {scoped_ws / 'tests'}",
+            "test_command": "uv run pytest",
             "swe_summary": "Updated app.py",
         },
         invocation_id="inv-2",
@@ -314,7 +301,7 @@ async def test_qa_uses_fresh_read_only_session_per_run(tmp_path: Path) -> None:
     assert calls[0]["instance"] is not calls[1]["instance"]
     assert calls[0]["config"].conversation_id is None
     assert calls[1]["config"].conversation_id is None
-    assert calls[0]["config"].workspaces == [str(scoped_ws.resolve())]
+    assert calls[0]["config"].workspaces == [str(ws.resolve())]
 
     policies = calls[0]["config"].policies or []
     assert any(p.tool == "edit_file" and p.decision == Decision.DENY and p.name == "" for p in policies)
@@ -322,7 +309,6 @@ async def test_qa_uses_fresh_read_only_session_per_run(tmp_path: Path) -> None:
     assert any(p.tool == "*" and p.decision == Decision.APPROVE and p.name == "allow_all" for p in policies)
     assert any(p.name == "workspace_only" for p in policies)
     assert "x = 2" in calls[0]["prompt"]
-    assert "root_factory.py" not in calls[0]["prompt"]
 
     assert ev1.actions.escalate is True
     assert ev1.actions.state_delta["qa_verdict"] == "PASS"
@@ -466,7 +452,7 @@ async def test_swe_streams_tool_calls_and_sse_chunks(tmp_path: Path) -> None:
         @property
         def chunks(self):
             async def _gen():
-                yield agy_types.ToolCall(name="edit_file", args={"path": "sample_apps/items/main.py"})
+                yield agy_types.ToolCall(name="edit_file", args={"path": "items/main.py"})
                 yield agy_types.ToolCall(name="run_command", args={"CommandLine": "uv run pytest"})
                 yield agy_types.Text(step_index=1, text="Implemented ")
                 yield agy_types.Text(step_index=1, text="and tested.")
@@ -499,7 +485,7 @@ async def test_swe_streams_tool_calls_and_sse_chunks(tmp_path: Path) -> None:
     events = [ev async for ev in swe.run_async(ctx)]
 
     texts = [ev.content.parts[0].text for ev in events if ev.content and ev.content.parts]
-    assert any("[tool] edit_file: sample_apps/items/main.py" in t for t in texts)
+    assert any("[tool] edit_file: items/main.py" in t for t in texts)
     assert any("[tool] run_command: uv run pytest" in t for t in texts)
     assert [ev.content.parts[0].text for ev in events if ev.partial] == ["Implemented ", "and tested."]
     assert events[-1].partial is not True

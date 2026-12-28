@@ -17,7 +17,7 @@ from google.adk.tools.mcp_tool import (
 from google.adk.tools.tool_context import ToolContext
 from mcp import StdioServerParameters
 
-from .config import FactoryConfig, load_config, sanitize_slug
+from .config import FactoryConfig, default_ticket_id, load_config, sanitize_slug
 
 _IGNORE_DIRS = {
     ".git",
@@ -31,8 +31,6 @@ _IGNORE_DIRS = {
 _DIFF_CHAR_LIMIT = 16000
 _UNTRACKED_FILE_CHAR_LIMIT = 2000
 _UNTRACKED_FILE_MAX_COUNT = 5
-DEFAULT_SAMPLE_TARGET = "sample_apps/items"
-_SAMPLE_TARGET_ALIASES = {"sample_apps/items", "items"}
 
 
 def _run_cmd(
@@ -179,16 +177,15 @@ def summarize_repo(workspace_path: str | Path) -> str:
     return "\n".join(lines)
 
 
-def get_git_diff(workspace_path: str | Path, base_ref: str = "", scope_subdir: str = "") -> str:
+def get_git_diff(workspace_path: str | Path, base_ref: str = "") -> str:
     """Return status, committed diff against base_ref, working-tree diff, and untracked files."""
     root = Path(workspace_path)
     if not root.exists():
         return f"Workspace does not exist: {root}"
 
-    pathspec = ["--", scope_subdir.strip()] if scope_subdir.strip() else []
     sections: list[str] = []
 
-    status = _run_cmd(["git", "-C", str(root), "status", "--short", *pathspec])
+    status = _run_cmd(["git", "-C", str(root), "status", "--short"])
     if status.returncode == 0 and status.stdout.strip():
         sections.append(f"## Git Status\n{status.stdout.strip()}")
 
@@ -199,22 +196,22 @@ def get_git_diff(workspace_path: str | Path, base_ref: str = "", scope_subdir: s
         head_sha = _run_cmd(["git", "-C", str(root), "rev-parse", "HEAD"]).stdout.strip()
         base_sha = _run_cmd(["git", "-C", str(root), "rev-parse", clean_base]).stdout.strip()
         if head_sha and base_sha and head_sha != base_sha:
-            committed = _run_cmd(["git", "-C", str(root), "diff", f"{clean_base}..HEAD", *pathspec])
+            committed = _run_cmd(["git", "-C", str(root), "diff", f"{clean_base}..HEAD"])
             if committed.returncode == 0 and committed.stdout.strip():
                 sections.append(f"## Committed Diff ({clean_base}..HEAD)\n{committed.stdout.strip()}")
 
     if has_head:
-        working = _run_cmd(["git", "-C", str(root), "diff", "HEAD", *pathspec])
+        working = _run_cmd(["git", "-C", str(root), "diff", "HEAD"])
         if working.returncode == 0 and working.stdout.strip():
             sections.append(f"## Working Tree Diff (HEAD)\n{working.stdout.strip()}")
     else:
-        staged = _run_cmd(["git", "-C", str(root), "diff", "--cached", *pathspec])
-        unstaged = _run_cmd(["git", "-C", str(root), "diff", *pathspec])
+        staged = _run_cmd(["git", "-C", str(root), "diff", "--cached"])
+        unstaged = _run_cmd(["git", "-C", str(root), "diff"])
         combined = "\n".join(part.strip() for part in (staged.stdout, unstaged.stdout) if part.strip())
         if combined:
             sections.append(f"## Working Tree Diff\n{combined}")
 
-    untracked = _run_cmd(["git", "-C", str(root), "ls-files", "--others", "--exclude-standard", *pathspec])
+    untracked = _run_cmd(["git", "-C", str(root), "ls-files", "--others", "--exclude-standard"])
     if untracked.returncode == 0 and untracked.stdout.strip():
         files = [line.strip() for line in untracked.stdout.splitlines() if line.strip()]
         previews: list[str] = ["## Untracked Files"]
@@ -286,121 +283,50 @@ def _prepare_remote_repo(
     return repo_dir, base_ref, repo_kind
 
 
-def _prepare_local_worktree(
-    target: str,
-    slug: str,
-    branch: str,
-    workspaces_dir: Path,
-) -> tuple[Path, str, str, str] | dict[str, Any]:
-    normalized = target.strip().rstrip("/")
-    if normalized in _SAMPLE_TARGET_ALIASES:
-        candidate = Path(__file__).resolve().parents[2]
-        repo_kind = "sample_app"
-        scope_subdir = DEFAULT_SAMPLE_TARGET
-    else:
-        candidate = Path(target).expanduser().resolve()
-        if not candidate.exists():
-            return {"ok": False, "error": f"Target path does not exist: {candidate}"}
-        repo_kind = "local"
-        scope_subdir = ""
-
-    top = _run_cmd(["git", "-C", str(candidate), "rev-parse", "--show-toplevel"])
-    if top.returncode != 0 or not top.stdout.strip():
-        return {"ok": False, "error": f"Target is not a git repository: {candidate}"}
-    repo_root = Path(top.stdout.strip()).resolve()
-    if not scope_subdir and candidate != repo_root and candidate.is_dir():
-        scope_subdir = candidate.relative_to(repo_root).as_posix()
-
-    head_branch = _run_cmd(["git", "-C", str(repo_root), "rev-parse", "--abbrev-ref", "HEAD"])
-    base_ref = head_branch.stdout.strip() if head_branch.returncode == 0 else ""
-    if not base_ref or base_ref == "HEAD":
-        head_sha = _run_cmd(["git", "-C", str(repo_root), "rev-parse", "HEAD"])
-        if head_sha.returncode != 0 or not head_sha.stdout.strip():
-            return {"ok": False, "error": f"Repository has no commits yet: {repo_root}"}
-        base_ref = head_sha.stdout.strip()
-
-    worktree_dir = (workspaces_dir / "worktrees" / slug).resolve()
-    worktree_dir.parent.mkdir(parents=True, exist_ok=True)
-
-    if (worktree_dir / ".git").exists():
-        return worktree_dir, base_ref, repo_kind, scope_subdir
-
-    if worktree_dir.exists():
-        if any(worktree_dir.iterdir()):
-            return {"ok": False, "error": f"Non-git directory already exists at {worktree_dir}"}
-        worktree_dir.rmdir()
-
-    _run_cmd(["git", "-C", str(repo_root), "worktree", "prune"])
-    branch_exists = _run_cmd(
-        ["git", "-C", str(repo_root), "show-ref", "--verify", "--quiet", f"refs/heads/{branch}"]
-    )
-    if branch_exists.returncode == 0:
-        add_cmd = ["git", "-C", str(repo_root), "worktree", "add", str(worktree_dir), branch]
-    else:
-        add_cmd = ["git", "-C", str(repo_root), "worktree", "add", "-b", branch, str(worktree_dir), base_ref]
-
-    add_res = _run_cmd(add_cmd)
-    if add_res.returncode != 0:
-        return {"ok": False, "error": f"git worktree add failed: {add_res.stderr.strip()}"}
-
-    return worktree_dir, base_ref, repo_kind, scope_subdir
-
-
 def prepare_workspace(
-    target: str = DEFAULT_SAMPLE_TARGET,
-    ticket_id: str = "task-1",
+    repo: str = "",
+    ticket_id: str = "",
     tool_context: ToolContext | None = None,
 ) -> dict[str, Any]:
-    """Prepare an isolated git worktree or cloned repository workspace for a factory run."""
-    slug = sanitize_slug(ticket_id)
-    branch = f"factory/{slug}"
+    """Clone or refresh a GitHub repository into .factory_workspaces/repos/ on a fresh branch."""
     config = load_config()
-    config.workspaces_dir.mkdir(parents=True, exist_ok=True)
-
-    clean_target = (target or DEFAULT_SAMPLE_TARGET).strip() or DEFAULT_SAMPLE_TARGET
-    if _is_remote_url(clean_target) or _is_github_shorthand(clean_target):
-        remote_res = _prepare_remote_repo(clean_target, branch, config.workspaces_dir)
-        if isinstance(remote_res, dict):
-            return remote_res
-        workspace_path, base_ref, repo_kind = remote_res
-        scope_subdir = ""
-    else:
-        local_res = _prepare_local_worktree(clean_target, slug, branch, config.workspaces_dir)
-        if isinstance(local_res, dict):
-            return local_res
-        workspace_path, base_ref, repo_kind, scope_subdir = local_res
-
-    scoped_root = (workspace_path / scope_subdir).resolve() if scope_subdir else workspace_path
-    if scope_subdir and not scoped_root.is_dir():
+    clean_target = repo.strip() or (config.github_repo or "")
+    if not clean_target:
+        return {
+            "ok": False,
+            "error": "A GitHub repository (owner/repo or git URL) is required. Pass repo=... or set GITHUB_REPO in .env.",
+        }
+    if not (_is_remote_url(clean_target) or _is_github_shorthand(clean_target)):
         return {
             "ok": False,
             "error": (
-                f"Scoped target '{scope_subdir}' does not exist in git worktree {workspace_path}. "
-                "Commit the directory to git HEAD first so git worktree includes it."
+                f"Unsupported repository target {clean_target!r}. "
+                "Pass a GitHub repository (owner/repo) or remote git URL."
             ),
         }
 
-    stack_info = detect_stack(scoped_root)
-    test_command = stack_info["test_command"]
-    if scope_subdir:
-        if stack_info["stack"] == "python":
-            test_target = (scoped_root / "tests") if (scoped_root / "tests").is_dir() else scoped_root
-            test_command = f"uv run pytest {test_target}"
-        elif stack_info["stack"] == "nodejs":
-            test_command = f"npm --prefix {scoped_root} test"
-    repo_summary = summarize_repo(scoped_root)
+    resolved_ticket_id = ticket_id.strip() or default_ticket_id()
+    slug = sanitize_slug(resolved_ticket_id)
+    branch = f"factory/{slug}"
+    config.workspaces_dir.mkdir(parents=True, exist_ok=True)
+
+    remote_res = _prepare_remote_repo(clean_target, branch, config.workspaces_dir)
+    if isinstance(remote_res, dict):
+        return remote_res
+    workspace_path, base_ref, repo_kind = remote_res
+
+    stack_info = detect_stack(workspace_path)
+    repo_summary = summarize_repo(workspace_path)
 
     if tool_context is not None:
         tool_context.state["workspace_path"] = str(workspace_path)
-        tool_context.state["scoped_workspace_path"] = str(scoped_root)
         tool_context.state["branch"] = branch
         tool_context.state["base_ref"] = base_ref
         tool_context.state["stack"] = stack_info["stack"]
-        tool_context.state["test_command"] = test_command
+        tool_context.state["test_command"] = stack_info["test_command"]
         tool_context.state["repo_summary"] = repo_summary
-        tool_context.state["ticket_id"] = ticket_id
+        tool_context.state["ticket_id"] = resolved_ticket_id
         tool_context.state["repo_kind"] = repo_kind
-        tool_context.state["scope_subdir"] = scope_subdir
         # Reset per-run pipeline state so multi-turn sessions start clean.
         tool_context.state["tech_spec"] = ""
         tool_context.state["swe_summary"] = ""
@@ -412,16 +338,14 @@ def prepare_workspace(
     return {
         "ok": True,
         "workspace_path": str(workspace_path),
-        "scoped_workspace_path": str(scoped_root),
         "branch": branch,
         "base_ref": base_ref,
         "stack": stack_info["stack"],
-        "test_command": test_command,
+        "test_command": stack_info["test_command"],
         "manifest": stack_info["manifest"],
         "repo_summary": repo_summary,
-        "ticket_id": ticket_id,
+        "ticket_id": resolved_ticket_id,
         "repo_kind": repo_kind,
-        "scope_subdir": scope_subdir,
     }
 
 
@@ -476,15 +400,14 @@ def fetch_github_issue(
     }
 
 
-def _commit_pending_changes(ws_path: Path, commit_message: str, scope_subdir: str = "") -> str | None:
-    pathspec = ["--", scope_subdir.strip()] if scope_subdir.strip() else []
-    status = _run_cmd(["git", "-C", str(ws_path), "status", "--porcelain", *pathspec])
+def _commit_pending_changes(ws_path: Path, commit_message: str) -> str | None:
+    status = _run_cmd(["git", "-C", str(ws_path), "status", "--porcelain"])
     if status.returncode != 0:
         return f"git status failed: {status.stderr.strip()}"
     if not status.stdout.strip():
         return None
 
-    add_res = _run_cmd(["git", "-C", str(ws_path), "add", "-A", *pathspec])
+    add_res = _run_cmd(["git", "-C", str(ws_path), "add", "-A"])
     if add_res.returncode != 0:
         return f"git add failed: {add_res.stderr.strip()}"
 
@@ -553,14 +476,7 @@ def create_draft_pr(
     if not branch or branch == "HEAD":
         return {"ok": False, "error": "Cannot create PR from detached HEAD"}
 
-    scope_subdir = (
-        str(tool_context.state.get("scope_subdir", "")).strip() if tool_context is not None else ""
-    )
-    commit_err = _commit_pending_changes(
-        ws_path,
-        title.strip() or "chore: apply factory changes",
-        scope_subdir=scope_subdir,
-    )
+    commit_err = _commit_pending_changes(ws_path, title.strip() or "chore: apply factory changes")
     if commit_err:
         return {"ok": False, "error": commit_err}
 

@@ -66,31 +66,51 @@ def test_cli_help_and_check_subcommands() -> None:
     assert check_res.returncode == 0, check_res.stderr
     assert "Software Factory Offline Check" in check_res.stdout
     assert "software_factory_coordinator" in check_res.stdout
-    assert "sample_apps/items" in check_res.stdout
+    assert "github_repo:" in check_res.stdout
 
 
-def test_cli_run_requires_task_or_issue_and_delegates(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+def test_cli_run_requires_issue_and_repo_and_delegates(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.delenv("GITHUB_REPO", raising=False)
+
+    # Missing --issue fails with argparse exit code 2.
     with pytest.raises(SystemExit) as exc_info:
         cli.main(["run"])
     assert exc_info.value.code == 2
+
+    # --task is no longer a supported argument.
+    with pytest.raises(SystemExit) as exc_task:
+        cli.main(["run", "--task", "something"])
+    assert exc_task.value.code == 2
+
+    # Numeric --issue without --repo or GITHUB_REPO fails with exit code 2.
+    with pytest.raises(SystemExit) as exc_repo:
+        cli.main(["run", "--issue", "42"])
+    assert exc_repo.value.code == 2
 
     captured_prompts: list[str] = []
 
     async def fake_execute_run(prompt: str) -> str:
         captured_prompts.append(prompt)
-        return "Completed local run."
+        return "Completed run."
 
     monkeypatch.setattr(cli, "_execute_run", fake_execute_run)
-    rc = cli.main(
-        ["run", "--task", "Add health check", "--issue", "42", "--repo", "acme/app", "--ticket-id", "gh-42"]
-    )
+    rc = cli.main(["run", "--issue", "42", "--repo", "acme/app", "--ticket-id", "gh-42"])
     assert rc == 0
     assert len(captured_prompts) == 1
-    assert "Ticket ID: gh-42" in captured_prompts[0]
     assert "GitHub Repo: acme/app" in captured_prompts[0]
     assert "GitHub Issue: 42" in captured_prompts[0]
-    assert "Task: Add health check" in captured_prompts[0]
-    assert "Completed local run." in capsys.readouterr().out
+    assert "Ticket ID: gh-42" in captured_prompts[0]
+    assert "Completed run." in capsys.readouterr().out
+
+    # Full GitHub issue URL infers both repo and default issue-<num> ticket ID.
+    rc_url = cli.main(["run", "--issue", "https://github.com/geshan/sw-factory-sample-app-items-py/issues/7"])
+    assert rc_url == 0
+    assert len(captured_prompts) == 2
+    assert "GitHub Repo: geshan/sw-factory-sample-app-items-py" in captured_prompts[1]
+    assert "GitHub Issue: https://github.com/geshan/sw-factory-sample-app-items-py/issues/7" in captured_prompts[1]
+    assert "Ticket ID: issue-7" in captured_prompts[1]
 
 
 @pytest.mark.anyio
@@ -114,7 +134,7 @@ async def test_cli_execute_run_streams_live_progress(
                 author="software_factory_coordinator",
                 content=Content(
                     role="model",
-                    parts=[Part(function_call=FunctionCall(name="prepare_workspace", args={"target": "sample_apps/items"}))],
+                    parts=[Part(function_call=FunctionCall(name="prepare_workspace", args={"repo": "geshan/sw-factory-sample-app-items-py"}))],
                 ),
             )
             yield Event(
@@ -126,7 +146,7 @@ async def test_cli_execute_run_streams_live_progress(
                         Part(
                             function_response=FunctionResponse(
                                 name="prepare_workspace",
-                                response={"ok": True, "branch": "factory/task-1", "stack": "python"},
+                                response={"ok": True, "branch": "factory/issue-1", "stack": "python"},
                             )
                         )
                     ],
@@ -152,10 +172,10 @@ async def test_cli_execute_run_streams_live_progress(
             )
 
     monkeypatch.setattr(cli, "InMemoryRunner", _FakeRunner)
-    result = await cli._execute_run("Task: demo")
+    result = await cli._execute_run("GitHub Repo: geshan/sw-factory-sample-app-items-py\nGitHub Issue: 1")
     out = capsys.readouterr().out
     assert result == ""
     assert "Starting Software Factory run..." in out
-    assert "[software_factory_coordinator] -> prepare_workspace(target='sample_apps/items')" in out
-    assert "[software_factory_coordinator] <- prepare_workspace: ok=True, branch=factory/task-1, stack=python" in out
+    assert "[software_factory_coordinator] -> prepare_workspace(repo='geshan/sw-factory-sample-app-items-py')" in out
+    assert "[software_factory_coordinator] <- prepare_workspace: ok=True, branch=factory/issue-1, stack=python" in out
     assert out.count("Done working.") == 1

@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import logging
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -15,8 +16,10 @@ from google.adk.runners import InMemoryRunner
 from google.genai.types import Content, Part
 
 from .agent import root_agent
-from .config import load_config
+from .config import default_ticket_id, load_config
 from .tools import detect_stack
+
+_GITHUB_ISSUE_URL_RE = re.compile(r"github\.com/([^/]+/[^/]+)/issues/(\d+)")
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -33,16 +36,22 @@ def _build_parser() -> argparse.ArgumentParser:
 
     run_parser = subparsers.add_parser(
         "run",
-        help="Run the Software Factory pipeline on a task or GitHub issue.",
+        help="Run the Software Factory pipeline on a GitHub repository issue.",
     )
-    run_parser.add_argument("--task", default="", help="Task description or prompt for the factory.")
-    run_parser.add_argument("--issue", default="", help="GitHub issue number or URL.")
-    run_parser.add_argument("--repo", default="", help="GitHub repository in owner/repo format.")
-    run_parser.add_argument("--ticket-id", default="task-1", help="Ticket identifier used for branch/worktree slug.")
     run_parser.add_argument(
-        "--target",
-        default="sample_apps/items",
-        help="Target repo: 'sample_apps/items', local path, owner/repo, or git URL (default: sample_apps/items).",
+        "--issue",
+        required=True,
+        help="GitHub issue number or full GitHub issue URL (e.g. 1 or https://github.com/owner/repo/issues/1).",
+    )
+    run_parser.add_argument(
+        "--repo",
+        default="",
+        help="GitHub repository in owner/repo format (defaults to repo in issue URL or GITHUB_REPO in .env).",
+    )
+    run_parser.add_argument(
+        "--ticket-id",
+        default="",
+        help="Optional ticket identifier for the git branch slug (default: issue-<num>).",
     )
     run_parser.add_argument(
         "--verbose",
@@ -56,8 +65,6 @@ def _run_check() -> int:
     config = load_config()
     cwd = Path.cwd()
     cwd_stack = detect_stack(cwd)
-    sample_dir = cwd / "sample_apps" / "items"
-    sample_stack = detect_stack(sample_dir) if sample_dir.is_dir() else None
 
     uv_path = shutil.which("uv")
     git_path = shutil.which("git")
@@ -81,31 +88,42 @@ def _run_check() -> int:
         f"location={config.location}"
     )
     print(f"- workspaces_dir: {config.workspaces_dir}")
+    print(f"- github_repo: {config.github_repo or '(unset)'}")
     print(f"- jira_mcp_mode: {config.jira_mcp_mode()}")
     print(f"- stack (cwd): {cwd_stack['stack']} (test={cwd_stack['test_command'] or 'none'})")
-    if sample_stack is not None:
-        print(
-            f"- stack (sample_apps/items): {sample_stack['stack']} "
-            f"(test=uv run pytest sample_apps/items/tests)"
-            if sample_stack["stack"] == "python"
-            else f"- stack (sample_apps/items): {sample_stack['stack']} (test={sample_stack['test_command'] or 'none'})"
-        )
     print(f"- binaries: uv={'ok' if uv_path else 'missing'}, git={'ok' if git_path else 'missing'}, gh={'ok' if gh_path else 'missing'}")
     return 0
 
 
-def _build_run_prompt(args: argparse.Namespace) -> str:
-    lines = [
-        f"Target: {args.target}",
-        f"Ticket ID: {args.ticket_id}",
-    ]
-    if args.repo:
-        lines.append(f"GitHub Repo: {args.repo}")
-    if args.issue:
-        lines.append(f"GitHub Issue: {args.issue}")
-    if args.task:
-        lines.append(f"Task: {args.task}")
-    return "\n".join(lines)
+def _resolve_repo_and_ticket_id(args: argparse.Namespace) -> tuple[str, str]:
+    issue = args.issue.strip()
+    url_match = _GITHUB_ISSUE_URL_RE.search(issue)
+
+    repo = args.repo.strip()
+    if not repo and url_match:
+        repo = url_match.group(1)
+    if not repo:
+        repo = load_config().github_repo or ""
+
+    ticket_id = args.ticket_id.strip()
+    if not ticket_id:
+        if url_match:
+            ticket_id = f"issue-{url_match.group(2)}"
+        else:
+            num_match = re.search(r"(\d+)\s*$", issue.rstrip("/"))
+            ticket_id = f"issue-{num_match.group(1)}" if num_match else default_ticket_id()
+
+    return repo, ticket_id
+
+
+def _build_run_prompt(repo: str, issue: str, ticket_id: str) -> str:
+    return "\n".join(
+        [
+            f"GitHub Repo: {repo}",
+            f"GitHub Issue: {issue}",
+            f"Ticket ID: {ticket_id}",
+        ]
+    )
 
 
 def _format_brief_args(args: Any) -> str:
@@ -205,15 +223,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _run_check()
 
     if args.command == "run":
-        if not args.task.strip() and not args.issue.strip():
-            parser.error("run requires at least --task or --issue")
+        if not args.issue.strip():
+            parser.error("run requires --issue (GitHub issue number or URL)")
+        repo, ticket_id = _resolve_repo_and_ticket_id(args)
+        if not repo:
+            parser.error("run requires --repo owner/repo, a full GitHub issue URL, or GITHUB_REPO in .env")
         if args.verbose:
             logging.basicConfig(
                 level=logging.INFO,
                 stream=sys.stderr,
                 format="%(asctime)s - %(levelname)s - %(name)s - %(message)s",
             )
-        prompt = _build_run_prompt(args)
+        prompt = _build_run_prompt(repo, args.issue.strip(), ticket_id)
         output = asyncio.run(_execute_run(prompt))
         if output:
             print(output)
