@@ -1,0 +1,32 @@
+[project]
+name = "software-factory"
+version = "0.1.0"
+description = "Software Factory PoC powered by Google ADK and Google Antigravity"
+requires-python = ">=3.11"
+dependencies = [
+    "google-adk>=2.17.1",
+    "google-antigravity",
+    "fastapi>=0.115.0",
+    "pydantic>=2.0",
+    "python-dotenv>=1.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0",
+    "httpx>=0.27",
+]
+
+[project.scripts]
+factory = "software_factory.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["software_factory"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests", "sample_app/tests"]
+pythonpath = ["."]
