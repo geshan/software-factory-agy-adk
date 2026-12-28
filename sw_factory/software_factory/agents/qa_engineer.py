@@ -5,7 +5,6 @@ from __future__ import annotations
 import logging
 import re
 from collections.abc import AsyncGenerator, Callable
-from pathlib import Path
 from typing import Any, Literal
 
 from google.adk.agents import BaseAgent
@@ -47,7 +46,6 @@ class QaEngineerAgent(BaseAgent):
         base_ref = str(state.get("base_ref", "")).strip()
         stack = str(state.get("stack", "unknown")).strip() or "unknown"
         test_command = str(state.get("test_command", "")).strip()
-        scope_subdir = str(state.get("scope_subdir", "")).strip()
         swe_summary = str(state.get("swe_summary", "")).strip()
 
         if not tech_spec or swe_error or not workspace:
@@ -74,19 +72,10 @@ class QaEngineerAgent(BaseAgent):
             )
             return
 
-        diff_context = get_git_diff(workspace, base_ref, scope_subdir=scope_subdir)
-        agent_workspace = str(state.get("scoped_workspace_path", "")).strip() or (
-            str((Path(workspace) / scope_subdir).resolve()) if scope_subdir else workspace
-        )
-        scope_note = (
-            f"Only inspect files and run tests scoped to `{scope_subdir}/`; ignore files outside it.\n"
-            if scope_subdir
-            else ""
-        )
+        diff_context = get_git_diff(workspace, base_ref)
         system_instructions = (
-            "You are an independent QA Engineer reviewing changes in an isolated workspace.\n"
+            "You are an independent QA Engineer reviewing changes in a cloned GitHub repository.\n"
             "You have read-only file access and command execution to run tests.\n"
-            f"{scope_note}"
             "Verify specification adherence, edge cases, and qualitative test thoroughness.\n"
             "Do not modify source or test files. End your response with `VERDICT: PASS` or `VERDICT: FAIL`."
         )
@@ -97,13 +86,13 @@ class QaEngineerAgent(BaseAgent):
             project=self.config.project,
             location=self.config.location,
             model=self.config.antigravity_model,
-            workspaces=[agent_workspace],
+            workspaces=[workspace],
             system_instructions=system_instructions,
             policies=[
                 policy.allow_all(),
                 policy.deny("edit_file"),
                 policy.deny("create_file"),
-                *policy.workspace_only([agent_workspace]),
+                *policy.workspace_only([workspace]),
             ],
         )
 
@@ -125,14 +114,14 @@ class QaEngineerAgent(BaseAgent):
             ctx.run_config is not None
             and ctx.run_config.streaming_mode == StreamingMode.SSE
         )
-        logger.info("QA Engineer fresh read-only review starting in %s", agent_workspace)
+        logger.info("QA Engineer fresh read-only review starting in %s", workspace)
         yield Event(
             invocation_id=ctx.invocation_id,
             author=self.name,
             branch=ctx.branch,
             content=Content(
                 role="model",
-                parts=[Part(text=f"Starting fresh read-only review in {agent_workspace}...")],
+                parts=[Part(text=f"Starting fresh read-only review in {workspace}...")],
             ),
         )
 

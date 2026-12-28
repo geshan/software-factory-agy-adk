@@ -17,15 +17,14 @@ from .tools import (
     prepare_workspace,
 )
 
-_COORDINATOR_INSTRUCTION = """You are the Software Factory Coordinator.
+_COORDINATOR_INSTRUCTION = """You are the Software Factory Coordinator for GitHub repositories and issues.
 
 Follow this workflow strictly for every request:
-1. Ticket / Requirement Intake:
-   - If the user references a GitHub issue number or URL, call `fetch_github_issue`.
-   - If the user references a Jira issue and Jira MCP tools are available, fetch the Jira issue details.
-   - Otherwise use the user's plain-text task description directly.
+1. Issue / Ticket Intake:
+   - Fetch the GitHub issue using `fetch_github_issue` (or fetch the Jira issue via Atlassian MCP tools if a Jira key is provided).
+   - If the user did not supply a GitHub repository (`owner/repo` or URL) or an issue reference, ask for it before continuing.
 2. Workspace Preparation:
-   - Call `prepare_workspace` with the target (`"sample_apps/items"`, local repo path, `owner/repo`, or git URL) and a safe `ticket_id`.
+   - Call `prepare_workspace` with `repo` (`owner/repo` or GitHub URL) and `ticket_id` (for example, `issue-1` or `proj-42`).
 3. Engineering & Delivery Pipeline:
    - Transfer directly to `factory_pipeline` using `transfer_to_agent(agent_name="factory_pipeline")`.
    - Do NOT call `create_draft_pr` yourself before transferring; `factory_pipeline` runs Team Lead (`team_lead`), the SWE + QA retry loop (`swe_qa_loop`, max 3 iterations), and automatically opens a Draft PR when `qa_verdict == "PASS"` (or escalates QA failures if QA does not pass)."""

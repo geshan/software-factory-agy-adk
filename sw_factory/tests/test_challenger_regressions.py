@@ -42,7 +42,7 @@ def test_prepare_workspace_remote_repo_resets_conflicting_dirty_tracked_files(
     seed, bare = _init_remote_seed(tmp_path)
     monkeypatch.setenv("FACTORY_WORKSPACES_DIR", str(tmp_path / "ws"))
 
-    first = prepare_workspace(target=f"file://{bare}", ticket_id="t1")
+    first = prepare_workspace(repo=f"file://{bare}", ticket_id="t1")
     assert first["ok"] is True
     (Path(first["workspace_path"]) / "app.py").write_text("VALUE = 999\n", encoding="utf-8")
 
@@ -51,7 +51,7 @@ def test_prepare_workspace_remote_repo_resets_conflicting_dirty_tracked_files(
     _git(seed, "commit", "-m", "upstream update")
     _git(seed, "push", str(bare), "main")
 
-    second = prepare_workspace(target=f"file://{bare}", ticket_id="t2")
+    second = prepare_workspace(repo=f"file://{bare}", ticket_id="t2")
     assert second["ok"] is True, second
     ws2 = Path(second["workspace_path"])
     assert (ws2 / "app.py").read_text(encoding="utf-8") == "VALUE = 2\n"
@@ -65,11 +65,11 @@ def test_prepare_workspace_remote_repo_cleans_untracked_files_across_tickets(
     _, bare = _init_remote_seed(tmp_path)
     monkeypatch.setenv("FACTORY_WORKSPACES_DIR", str(tmp_path / "ws"))
 
-    first = prepare_workspace(target=f"file://{bare}", ticket_id="t1")
+    first = prepare_workspace(repo=f"file://{bare}", ticket_id="t1")
     assert first["ok"] is True
     (Path(first["workspace_path"]) / "leftover_from_t1.py").write_text("STALE = True\n", encoding="utf-8")
 
-    second = prepare_workspace(target=f"file://{bare}", ticket_id="t2")
+    second = prepare_workspace(repo=f"file://{bare}", ticket_id="t2")
     assert second["ok"] is True, second
     ws2 = Path(second["workspace_path"])
     assert not (ws2 / "leftover_from_t1.py").exists()

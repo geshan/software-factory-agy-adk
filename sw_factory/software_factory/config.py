@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import re
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Literal
 
@@ -52,6 +53,12 @@ def sanitize_slug(raw: str) -> str:
     if not slug or slug in {".", ".."}:
         raise ValueError(f"Invalid slug {raw!r}: empty after sanitization")
     return slug
+
+
+def default_ticket_id(now: datetime | None = None) -> str:
+    """Return a fallback ticket ID timestamped from year down to milliseconds."""
+    ts = now or datetime.now()
+    return f"ticket-{ts.strftime('%Y%m%d%H%M%S')}{ts.microsecond // 1000:03d}"
 
 
 @dataclass(frozen=True)

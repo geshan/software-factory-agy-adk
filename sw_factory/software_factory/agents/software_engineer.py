@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 from collections.abc import AsyncGenerator, Callable
-from pathlib import Path
 from typing import Any
 
 from google.adk.agents import BaseAgent
@@ -52,7 +51,6 @@ class SoftwareEngineerAgent(BaseAgent):
         workspace = str(state.get("workspace_path", "")).strip()
         stack = str(state.get("stack", "unknown")).strip() or "unknown"
         test_command = str(state.get("test_command", "")).strip()
-        scope_subdir = str(state.get("scope_subdir", "")).strip()
         qa_feedback = str(state.get("qa_feedback", "")).strip()
 
         if not tech_spec or not workspace:
@@ -77,20 +75,9 @@ class SoftwareEngineerAgent(BaseAgent):
             )
             return
 
-        scope_note = (
-            f"Keep all file reads, code edits, and test additions strictly inside `{scope_subdir}/`. "
-            "Do NOT read, edit, or run tests from outside that subdirectory."
-            if scope_subdir
-            else "Apply changes across the repository workspace as specified."
-        )
         system_instructions = (
-            "You are a senior Software Engineer working inside an isolated git workspace.\n"
-            "Implement the specification cleanly, write thorough tests, and run the test suite.\n"
-            f"{scope_note}"
-        )
-
-        agent_workspace = str(state.get("scoped_workspace_path", "")).strip() or (
-            str((Path(workspace) / scope_subdir).resolve()) if scope_subdir else workspace
+            "You are a senior Software Engineer working inside an isolated cloned GitHub repository.\n"
+            "Implement the specification cleanly, write thorough tests, and run the test suite."
         )
 
         # shortcut: allow_all() inside workspace for PoC, upgrade to explicit allowlist and RunCommandConfig(enable_sandbox=True) for production
@@ -99,19 +86,17 @@ class SoftwareEngineerAgent(BaseAgent):
             project=self.config.project,
             location=self.config.location,
             model=self.config.antigravity_model,
-            workspaces=[agent_workspace],
+            workspaces=[workspace],
             system_instructions=system_instructions,
-            policies=[policy.allow_all(), *policy.workspace_only([agent_workspace])],
+            policies=[policy.allow_all(), *policy.workspace_only([workspace])],
         )
 
         prompt_parts = [
             f"Iteration: {iteration}",
             f"Detected stack: {stack}",
             f"Test command: {test_command or 'none detected'}",
+            f"\nTechnical Specification:\n{tech_spec}",
         ]
-        if scope_subdir:
-            prompt_parts.append(f"Target subdirectory: {scope_subdir}")
-        prompt_parts.append(f"\nTechnical Specification:\n{tech_spec}")
         if qa_feedback:
             prompt_parts.append(
                 f"\nPrevious QA Feedback (address every issue raised):\n{qa_feedback}"
@@ -126,14 +111,14 @@ class SoftwareEngineerAgent(BaseAgent):
             ctx.run_config is not None
             and ctx.run_config.streaming_mode == StreamingMode.SSE
         )
-        logger.info("Software Engineer iteration %s starting in %s", iteration, agent_workspace)
+        logger.info("Software Engineer iteration %s starting in %s", iteration, workspace)
         yield Event(
             invocation_id=ctx.invocation_id,
             author=self.name,
             branch=ctx.branch,
             content=Content(
                 role="model",
-                parts=[Part(text=f"Starting iteration {iteration} in {agent_workspace} (stack: {stack})...")],
+                parts=[Part(text=f"Starting iteration {iteration} in {workspace} (stack: {stack})...")],
             ),
         )
 

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -8,6 +9,7 @@ from software_factory.config import (
     DEFAULT_LOCATION,
     DEFAULT_MANAGED_AGENT_ID,
     DEFAULT_MODEL,
+    default_ticket_id,
     load_config,
     sanitize_slug,
 )
@@ -137,3 +139,8 @@ def test_jira_mcp_mode_selection(
 
     cfg = load_config(env_path=tmp_path / "missing.env")
     assert cfg.jira_mcp_mode() == expected_mode
+
+
+def test_default_ticket_id_formats_year_to_milliseconds() -> None:
+    dt = datetime(2026, 12, 28, 22, 5, 19, 456789)
+    assert default_ticket_id(dt) == "ticket-20261228220519456"

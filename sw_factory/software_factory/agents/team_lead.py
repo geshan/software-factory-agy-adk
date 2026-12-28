@@ -15,15 +15,7 @@ def _team_lead_instruction(ctx: ReadonlyContext) -> str:
     repo_summary = str(state.get("repo_summary", "")).strip() or "Repository summary unavailable."
     stack = str(state.get("stack", "unknown")).strip() or "unknown"
     test_command = str(state.get("test_command", "")).strip() or "none detected"
-    scope_subdir = str(state.get("scope_subdir", "")).strip()
-    workspace_path = str(state.get("scoped_workspace_path", "")).strip() or str(state.get("workspace_path", "")).strip()
-
-    scope_line = (
-        f"Limit all code and test changes strictly to `{scope_subdir}/`. "
-        "Do NOT inspect, modify, or run tests outside that subdirectory (such as factory code or root factory tests)."
-        if scope_subdir
-        else "Work across the prepared repository root as needed."
-    )
+    workspace_path = str(state.get("workspace_path", "")).strip()
 
     return (
         "You are the Team Lead for Software Factory.\n"
@@ -32,9 +24,8 @@ def _team_lead_instruction(ctx: ReadonlyContext) -> str:
         "reply directly in text with the specification only.\n\n"
         f"Workspace: {workspace_path or 'not set'}\n"
         f"Detected stack: {stack}\n"
-        f"Default test command: {test_command}\n"
-        f"Scope guidance: {scope_line}\n\n"
-        "Ticket / Requirement Context:\n"
+        f"Default test command: {test_command}\n\n"
+        "Ticket / Issue Context:\n"
         f"{ticket_summary}\n\n"
         "Repository Overview:\n"
         f"{repo_summary}\n\n"
