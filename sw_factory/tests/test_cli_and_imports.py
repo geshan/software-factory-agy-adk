@@ -26,9 +26,13 @@ def test_offline_root_agent_imports_without_adc_or_api_keys() -> None:
         }
     }
     code = (
-        "from software_factory.agent import root_agent as a; "
-        "from software_factory import root_agent as b; "
+        "from software_factory.agent import app as app_a, root_agent as a; "
+        "from software_factory import app as app_b, root_agent as b; "
         "assert a is b; "
+        "assert app_a is app_b; "
+        "assert app_a.name == 'software_factory'; "
+        "assert app_a.root_agent is a; "
+        "assert app_a.context_cache_config is not None; "
         "print(a.name)"
     )
     res = subprocess.run(
