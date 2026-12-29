@@ -10,6 +10,7 @@ import shutil
 import sys
 from pathlib import Path
 from typing import Any, Sequence
+from urllib.parse import urlparse
 
 from google.adk.agents.run_config import RunConfig, StreamingMode
 from google.adk.runners import InMemoryRunner
@@ -20,6 +21,11 @@ from .config import default_ticket_id, load_config
 from .tools import detect_stack
 
 _GITHUB_ISSUE_URL_RE = re.compile(r"github\.com/([^/]+/[^/]+)/issues/(\d+)")
+_JIRA_ISSUE_URL_RE = re.compile(
+    r"(?:/browse/|selectedIssue=)([A-Za-z][A-Za-z0-9_]+-\d+)",
+    re.IGNORECASE,
+)
+_JIRA_KEY_RE = re.compile(r"^([A-Za-z][A-Za-z0-9_]+-\d+)$")
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -36,22 +42,28 @@ def _build_parser() -> argparse.ArgumentParser:
 
     run_parser = subparsers.add_parser(
         "run",
-        help="Run the Software Factory pipeline on a GitHub repository issue.",
+        help="Run the Software Factory pipeline on a GitHub issue or Jira ticket.",
     )
-    run_parser.add_argument(
+    issue_group = run_parser.add_mutually_exclusive_group(required=True)
+    issue_group.add_argument(
         "--issue",
-        required=True,
+        default="",
         help="GitHub issue number or full GitHub issue URL (e.g. 1 or https://github.com/owner/repo/issues/1).",
+    )
+    issue_group.add_argument(
+        "--jira-issue",
+        default="",
+        help="Jira issue key or URL (e.g. PROJ-42 or https://your-domain.atlassian.net/browse/PROJ-42).",
     )
     run_parser.add_argument(
         "--repo",
         default="",
-        help="GitHub repository in owner/repo format (defaults to repo in issue URL or GITHUB_REPO in .env).",
+        help="GitHub repository in owner/repo format (defaults to repo in GitHub issue URL or GITHUB_REPO in .env).",
     )
     run_parser.add_argument(
         "--ticket-id",
         default="",
-        help="Optional ticket identifier for the git branch slug (default: issue-<num>).",
+        help="Optional ticket identifier for the git branch slug (default: issue-<num> or Jira key).",
     )
     run_parser.add_argument(
         "--verbose",
@@ -95,8 +107,26 @@ def _run_check() -> int:
     return 0
 
 
-def _resolve_repo_and_ticket_id(args: argparse.Namespace) -> tuple[str, str]:
-    issue = args.issue.strip()
+def _extract_jira_key(raw: str) -> str:
+    cleaned = raw.strip().rstrip("/")
+    url_match = _JIRA_ISSUE_URL_RE.search(cleaned)
+    if url_match:
+        return url_match.group(1).upper()
+    key_match = _JIRA_KEY_RE.match(cleaned)
+    if key_match:
+        return key_match.group(1).upper()
+    return ""
+
+
+def _resolve_repo_and_ticket_id(args: argparse.Namespace) -> tuple[str, str, str]:
+    jira_issue = (args.jira_issue or "").strip()
+    if jira_issue:
+        repo = args.repo.strip() or (load_config().github_repo or "")
+        jira_key = _extract_jira_key(jira_issue)
+        ticket_id = args.ticket_id.strip() or jira_key
+        return repo, ticket_id, jira_key
+
+    issue = (args.issue or "").strip()
     url_match = _GITHUB_ISSUE_URL_RE.search(issue)
 
     repo = args.repo.strip()
@@ -113,15 +143,48 @@ def _resolve_repo_and_ticket_id(args: argparse.Namespace) -> tuple[str, str]:
             num_match = re.search(r"(\d+)\s*$", issue.rstrip("/"))
             ticket_id = f"issue-{num_match.group(1)}" if num_match else default_ticket_id()
 
-    return repo, ticket_id
+    return repo, ticket_id, ""
 
 
-def _build_run_prompt(repo: str, issue: str, ticket_id: str) -> str:
+def _extract_jira_site_url(raw: str) -> str:
+    parsed = urlparse(raw.strip())
+    if parsed.scheme in {"http", "https"} and parsed.netloc:
+        return f"{parsed.scheme}://{parsed.netloc}"
+    return ""
+
+
+def _build_run_prompt(
+    repo: str,
+    issue: str,
+    ticket_id: str,
+    *,
+    ticket_source: str = "github",
+    jira_key: str = "",
+    jira_site: str = "",
+) -> str:
+    if ticket_source == "jira":
+        lines = [
+            f"GitHub Repo: {repo}",
+            f"Jira Issue: {issue}",
+        ]
+        if jira_key:
+            lines.append(f"Jira Issue Key: {jira_key}")
+        if jira_site:
+            lines.append(f"Jira Site (cloudId): {jira_site}")
+        lines.extend(
+            [
+                f"Ticket ID: {ticket_id}",
+                "Ticket Source: jira",
+            ]
+        )
+        return "\n".join(lines)
+
     return "\n".join(
         [
             f"GitHub Repo: {repo}",
             f"GitHub Issue: {issue}",
             f"Ticket ID: {ticket_id}",
+            "Ticket Source: github",
         ]
     )
 
@@ -223,18 +286,46 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _run_check()
 
     if args.command == "run":
-        if not args.issue.strip():
-            parser.error("run requires --issue (GitHub issue number or URL)")
-        repo, ticket_id = _resolve_repo_and_ticket_id(args)
-        if not repo:
-            parser.error("run requires --repo owner/repo, a full GitHub issue URL, or GITHUB_REPO in .env")
+        gh_issue = (args.issue or "").strip()
+        jira_issue = (args.jira_issue or "").strip()
+        if not gh_issue and not jira_issue:
+            parser.error("run requires --issue (GitHub) or --jira-issue (Jira)")
+
+        repo, ticket_id, jira_key = _resolve_repo_and_ticket_id(args)
+        if jira_issue:
+            if not ticket_id:
+                parser.error(
+                    "Could not extract a Jira key from --jira-issue; "
+                    "pass a key (e.g. PROJ-42), a Jira URL containing /browse/<KEY> or selectedIssue=<KEY>, or --ticket-id."
+                )
+            cfg = load_config()
+            if cfg.jira_mcp_mode() == "none":
+                parser.error(
+                    "--jira-issue requires Atlassian v2 remote MCP configuration "
+                    "(set ATLASSIAN_MCP_URL=https://mcp.atlassian.com/v2/mcp plus ATLASSIAN_MCP_TOKEN or JIRA_USERNAME + JIRA_API_TOKEN in .env)"
+                )
+            if not repo:
+                parser.error("--jira-issue requires --repo owner/repo or GITHUB_REPO in .env")
+            jira_site = _extract_jira_site_url(jira_issue) or (cfg.jira_url or "")
+            prompt = _build_run_prompt(
+                repo,
+                jira_issue,
+                ticket_id,
+                ticket_source="jira",
+                jira_key=jira_key or ticket_id.upper(),
+                jira_site=jira_site,
+            )
+        else:
+            if not repo:
+                parser.error("run requires --repo owner/repo, a full GitHub issue URL, or GITHUB_REPO in .env")
+            prompt = _build_run_prompt(repo, gh_issue, ticket_id, ticket_source="github")
+
         if args.verbose:
             logging.basicConfig(
                 level=logging.INFO,
                 stream=sys.stderr,
                 format="%(asctime)s - %(levelname)s - %(name)s - %(message)s",
             )
-        prompt = _build_run_prompt(repo, args.issue.strip(), ticket_id)
         output = asyncio.run(_execute_run(prompt))
         if output:
             print(output)

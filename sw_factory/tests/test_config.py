@@ -29,6 +29,7 @@ def _clear_factory_env(monkeypatch: pytest.MonkeyPatch) -> None:
         "JIRA_USERNAME",
         "JIRA_API_TOKEN",
         "ATLASSIAN_MCP_URL",
+        "ATLASSIAN_MCP_TOKEN",
     ):
         monkeypatch.delenv(key, raising=False)
 
@@ -106,20 +107,25 @@ def test_sanitize_slug_rejects_unsafe_inputs(bad: str) -> None:
     ("env_vars", "expected_mode"),
     [
         ({}, "none"),
-        ({"JIRA_URL": "https://jira.example.com", "JIRA_USERNAME": "u"}, "none"),
         (
             {
                 "JIRA_URL": "https://jira.example.com",
                 "JIRA_USERNAME": "u@example.com",
                 "JIRA_API_TOKEN": "tok",
             },
-            "stdio",
+            "none",
         ),
-        ({"ATLASSIAN_MCP_URL": "https://mcp.example.com/sse"}, "http"),
+        ({"ATLASSIAN_MCP_URL": "https://mcp.atlassian.com/v2/mcp"}, "http"),
         (
             {
-                "ATLASSIAN_MCP_URL": "https://mcp.example.com/sse",
-                "JIRA_URL": "https://jira.example.com",
+                "ATLASSIAN_MCP_URL": "https://mcp.atlassian.com/v2/mcp",
+                "ATLASSIAN_MCP_TOKEN": "svc-token",
+            },
+            "http",
+        ),
+        (
+            {
+                "ATLASSIAN_MCP_URL": "https://mcp.atlassian.com/v2/mcp",
                 "JIRA_USERNAME": "u@example.com",
                 "JIRA_API_TOKEN": "tok",
             },
@@ -139,6 +145,21 @@ def test_jira_mcp_mode_selection(
 
     cfg = load_config(env_path=tmp_path / "missing.env")
     assert cfg.jira_mcp_mode() == expected_mode
+
+
+def test_atlassian_auth_headers_bearer_and_basic(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    _clear_factory_env(monkeypatch)
+    assert load_config(env_path=tmp_path / "missing.env").atlassian_auth_headers() == {}
+
+    monkeypatch.setenv("JIRA_USERNAME", "dev@example.com")
+    monkeypatch.setenv("JIRA_API_TOKEN", "my-token")
+    basic_headers = load_config(env_path=tmp_path / "missing.env").atlassian_auth_headers()
+    assert basic_headers["Authorization"].startswith("Basic ")
+
+    # Bearer token takes precedence over Basic auth when both are set.
+    monkeypatch.setenv("ATLASSIAN_MCP_TOKEN", "bearer-xyz")
+    bearer_headers = load_config(env_path=tmp_path / "missing.env").atlassian_auth_headers()
+    assert bearer_headers == {"Authorization": "Bearer bearer-xyz"}
 
 
 def test_default_ticket_id_formats_year_to_milliseconds() -> None:

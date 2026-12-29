@@ -20,7 +20,7 @@ If QA does not pass within `LoopAgent(max_iterations=3)` (1 initial build plus u
 - **`uv`** (with Python `>=3.11`)
 - **Google Cloud ADC** with Vertex AI enabled (`GOOGLE_GENAI_USE_VERTEXAI=TRUE`, `GOOGLE_CLOUD_PROJECT`, `GOOGLE_CLOUD_LOCATION=global`, `gcloud auth application-default login` if not running in Cloud Shell; no `GEMINI_API_KEY` required)
 - **`gh` CLI** (`gh auth login`) for GitHub Issues, repo cloning, and Draft PRs
-- **Optional Atlassian/Jira MCP** (`JIRA_URL`, `JIRA_USERNAME`, `JIRA_API_TOKEN`, or `ATLASSIAN_MCP_URL`)
+- **Optional Atlassian v2 Remote MCP** (`ATLASSIAN_MCP_URL=https://mcp.atlassian.com/v2/mcp` plus `ATLASSIAN_MCP_TOKEN`, or `JIRA_USERNAME` + `JIRA_API_TOKEN` + optional `JIRA_URL`)
 
 ## Quickstart
 
@@ -41,9 +41,10 @@ uv run pytest
 uv run adk web sw_factory
 uv run adk run sw_factory/software_factory
 
-# 6. Or run directly via the factory CLI against a GitHub repo + issue (streams live progress; add --verbose for SDK logs)
+# 6. Or run directly via the factory CLI against a GitHub issue or Jira ticket (streams live progress; add --verbose for SDK logs)
 uv run factory run --repo <owner/repo> --issue 1
 uv run factory run --issue https://github.com/<owner>/<repo>/issues/1
+uv run factory run --repo <owner/repo> --jira-issue https://<your-domain>.atlassian.net/browse/PROJ-42
 ```
 
 ## Sample Target Repository

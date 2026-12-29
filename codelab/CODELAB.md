@@ -195,22 +195,25 @@ gh auth status || gh auth login
 
 If prompted by `gh auth login`, choose **GitHub.com**, **HTTPS**, and authenticate via browser or token.
 
-### Optional Atlassian/Jira MCP Configuration
+### Optional Atlassian/Jira v2 Remote MCP Configuration
 
-If you want to fetch tickets from Jira, add either set of variables to `.env`:
+If you want to fetch and update tickets from Jira, configure Atlassian's v2 remote MCP endpoint (`https://mcp.atlassian.com/v2/mcp`, omitting `?tools=all`) with either a Bearer token or Basic auth API token in `.env` (requires API token / service account access enabled in `admin.atlassian.com`):
 
-- **Local stdio MCP server (`uvx mcp-atlassian`)**:
+- **Service account / Bearer token**:
   ```dotenv
+  ATLASSIAN_MCP_URL=https://mcp.atlassian.com/v2/mcp
+  ATLASSIAN_MCP_TOKEN=your-atlassian-service-account-token
+  JIRA_URL=https://your-domain.atlassian.net
+  ```
+- **Personal API token (Basic auth)**:
+  ```dotenv
+  ATLASSIAN_MCP_URL=https://mcp.atlassian.com/v2/mcp
   JIRA_URL=https://your-domain.atlassian.net
   JIRA_USERNAME=you@example.com
   JIRA_API_TOKEN=your-atlassian-api-token
   ```
-- **Remote Streamable HTTP MCP endpoint**:
-  ```dotenv
-  ATLASSIAN_MCP_URL=https://your-atlassian-mcp-endpoint/mcp
-  ```
 
-When these variables are unset, Jira MCP stays disabled and the factory works cleanly with GitHub Issues.
+When `ATLASSIAN_MCP_URL` is unset, Jira MCP stays disabled and the factory works cleanly with GitHub Issues.
 
 ### Verify the Installation Offline
 

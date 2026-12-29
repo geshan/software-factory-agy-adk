@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import os
 import re
 from dataclasses import dataclass
@@ -82,14 +83,24 @@ class FactoryConfig:
     jira_username: str | None = None
     jira_api_token: str | None = None
     atlassian_mcp_url: str | None = None
+    atlassian_mcp_token: str | None = None
 
-    def jira_mcp_mode(self) -> Literal["http", "stdio", "none"]:
-        """Return active Atlassian MCP transport mode based on configured env vars."""
+    def jira_mcp_mode(self) -> Literal["http", "none"]:
+        """Return active Atlassian remote MCP transport mode."""
         if self.atlassian_mcp_url:
             return "http"
-        if self.jira_url and self.jira_username and self.jira_api_token:
-            return "stdio"
         return "none"
+
+    def atlassian_auth_headers(self) -> dict[str, str]:
+        """Build HTTP Authorization header for Atlassian v2 remote MCP when configured."""
+        if self.atlassian_mcp_token:
+            return {"Authorization": f"Bearer {self.atlassian_mcp_token}"}
+        if self.jira_username and self.jira_api_token:
+            encoded = base64.b64encode(
+                f"{self.jira_username}:{self.jira_api_token}".encode("utf-8")
+            ).decode("ascii")
+            return {"Authorization": f"Basic {encoded}"}
+        return {}
 
 
 def load_config(env_path: Path | None = None) -> FactoryConfig:
@@ -120,4 +131,5 @@ def load_config(env_path: Path | None = None) -> FactoryConfig:
         jira_username=_env_str("JIRA_USERNAME"),
         jira_api_token=_env_str("JIRA_API_TOKEN"),
         atlassian_mcp_url=_env_str("ATLASSIAN_MCP_URL"),
+        atlassian_mcp_token=_env_str("ATLASSIAN_MCP_TOKEN"),
     )
