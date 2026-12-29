@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -17,7 +18,9 @@ from google.adk.tools.mcp_tool import (
 from google.adk.tools.tool_context import ToolContext
 from mcp import StdioServerParameters
 
-from .config import FactoryConfig, default_ticket_id, load_config, sanitize_slug
+from .config import FactoryConfig, default_ticket_id, load_config, sanitize_slug, timestamp_ms
+
+_TRAILING_MS_TS_RE = re.compile(r"-\d{17}$")
 
 _IGNORE_DIRS = {
     ".git",
@@ -307,7 +310,7 @@ def prepare_workspace(
 
     resolved_ticket_id = ticket_id.strip() or default_ticket_id()
     slug = sanitize_slug(resolved_ticket_id)
-    branch = f"factory/{slug}"
+    branch = f"factory/{slug}" if _TRAILING_MS_TS_RE.search(slug) else f"factory/{slug}-{timestamp_ms()}"
     config.workspaces_dir.mkdir(parents=True, exist_ok=True)
 
     remote_res = _prepare_remote_repo(clean_target, branch, config.workspaces_dir)

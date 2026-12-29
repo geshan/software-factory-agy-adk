@@ -190,6 +190,7 @@ async def test_swe_configures_local_agent_policies_and_workspace(tmp_path: Path)
         {
             "tech_spec": "Add /items/{id} DELETE",
             "workspace_path": str(ws),
+            "branch": "factory/issue-1-20261229201903123",
             "stack": "python",
             "test_command": "uv run pytest",
             "qa_feedback": "Fix 404 edge case",
@@ -215,6 +216,9 @@ async def test_swe_configures_local_agent_policies_and_workspace(tmp_path: Path)
     assert ("view_file", Decision.DENY, "workspace_only") in policy_names
 
     assert "Fix 404 edge case" in calls[0]["prompt"]
+    assert "factory/issue-1-20261229201903123" in calls[0]["prompt"]
+    assert "README.md" in calls[0]["prompt"]
+    assert "README.md" in agy_cfg.system_instructions
     assert events[-1].actions.state_delta == {
         "loop_iteration": 2,
         "swe_summary": "Implemented feature + tests.",

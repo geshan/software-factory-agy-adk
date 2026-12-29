@@ -55,10 +55,15 @@ def sanitize_slug(raw: str) -> str:
     return slug
 
 
+def timestamp_ms(now: datetime | None = None) -> str:
+    """Return a compact timestamp from year down to milliseconds (YYYYMMDDHHMMSSmmm)."""
+    ts = now or datetime.now()
+    return f"{ts.strftime('%Y%m%d%H%M%S')}{ts.microsecond // 1000:03d}"
+
+
 def default_ticket_id(now: datetime | None = None) -> str:
     """Return a fallback ticket ID timestamped from year down to milliseconds."""
-    ts = now or datetime.now()
-    return f"ticket-{ts.strftime('%Y%m%d%H%M%S')}{ts.microsecond // 1000:03d}"
+    return f"ticket-{timestamp_ms(now)}"
 
 
 @dataclass(frozen=True)
