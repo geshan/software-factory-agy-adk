@@ -288,12 +288,12 @@ uv run factory run \
 
 As the pipeline executes, observe the sequence of events:
 
-1. **Workspace preparation**: `prepare_workspace` clones `<YOUR_GITHUB_USERNAME>/sw-factory-sample-app-items-py` into `.factory_workspaces/repos/<user>-sw-factory-sample-app-items-py/`, checks out branch `factory/issue-1`, and detects `stack="python"` with `test_command="uv run pytest"`.
+1. **Workspace preparation**: `prepare_workspace` clones `<YOUR_GITHUB_USERNAME>/sw-factory-sample-app-items-py` into `.factory_workspaces/repos/<user>-sw-factory-sample-app-items-py/`, checks out branch `factory/issue-1-<YYYYMMDDHHMMSSmmm>`, and detects `stack="python"` with `test_command="uv run pytest"`.
 2. **Team Lead (`ManagedAgent`)**: Produces a structured technical specification and acceptance criteria saved to `tech_spec`.
 3. **Software Engineer (`google.antigravity.Agent`)**: Scoped by `policy.workspace_only` to the cloned repository, edits `items/service.py`, `items/main.py`, and `tests/test_app.py`, then runs `uv run pytest`.
 4. **QA Engineer (fresh read-only `google.antigravity.Agent`)**: Reads the diff via `get_git_diff`, checks spec adherence and test thoroughness, and runs `uv run pytest`.
    - If QA returns `VERDICT: FAIL`, the `LoopAgent` passes `qa_feedback` back to SWE for up to 2 remediation attempts (`max_iterations=3`).
-   - If QA returns `VERDICT: PASS`, QA emits `escalate=True` to exit the loop early, and `factory_pipeline`'s `after_agent_callback` commits, pushes `factory/issue-1`, and opens the Draft PR.
+   - If QA returns `VERDICT: PASS`, QA emits `escalate=True` to exit the loop early, and `factory_pipeline`'s `after_agent_callback` commits, pushes `factory/issue-1-<YYYYMMDDHHMMSSmmm>`, and opens the Draft PR.
 
 ### Step 4.4: Inspect the Resulting Draft PR and Cloned Repo
 

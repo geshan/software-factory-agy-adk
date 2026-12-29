@@ -49,6 +49,7 @@ class SoftwareEngineerAgent(BaseAgent):
         iteration = int(state.get("loop_iteration", 0)) + 1
         tech_spec = str(state.get("tech_spec", "")).strip()
         workspace = str(state.get("workspace_path", "")).strip()
+        branch = str(state.get("branch", "")).strip()
         stack = str(state.get("stack", "unknown")).strip() or "unknown"
         test_command = str(state.get("test_command", "")).strip()
         qa_feedback = str(state.get("qa_feedback", "")).strip()
@@ -77,7 +78,10 @@ class SoftwareEngineerAgent(BaseAgent):
 
         system_instructions = (
             "You are a senior Software Engineer working inside an isolated cloned GitHub repository.\n"
-            "Implement the specification cleanly, write thorough tests, and run the test suite."
+            "Stay on the already checked out factory branch; do not create or switch git branches.\n"
+            "Implement the specification cleanly, write thorough tests, and run the test suite.\n"
+            "After all tests pass, update any existing documentation (such as README.md or relevant docs) "
+            "if present to reflect the new feature or code changes."
         )
 
         # shortcut: allow_all() inside workspace for PoC, upgrade to explicit allowlist and RunCommandConfig(enable_sandbox=True) for production
@@ -95,15 +99,20 @@ class SoftwareEngineerAgent(BaseAgent):
             f"Iteration: {iteration}",
             f"Detected stack: {stack}",
             f"Test command: {test_command or 'none detected'}",
-            f"\nTechnical Specification:\n{tech_spec}",
         ]
+        if branch:
+            prompt_parts.append(
+                f"Git branch (already checked out, stay on this branch): {branch}"
+            )
+        prompt_parts.append(f"\nTechnical Specification:\n{tech_spec}")
         if qa_feedback:
             prompt_parts.append(
                 f"\nPrevious QA Feedback (address every issue raised):\n{qa_feedback}"
             )
         prompt_parts.append(
-            "\nImplement all required code and tests, run the test command to verify, "
-            "and summarize the files changed and test results."
+            "\nImplement all required code and tests, run the test command to verify all tests pass, "
+            "then update any existing documentation (such as README.md) if present with the new feature "
+            "or code changes, and summarize the files changed and test results."
         )
         prompt = "\n".join(prompt_parts)
 

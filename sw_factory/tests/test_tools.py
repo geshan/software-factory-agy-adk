@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
@@ -134,7 +135,7 @@ def test_prepare_workspace_remote_file_clone_refresh_and_state_reset(
     assert first["ok"] is True
     clone_path = Path(first["workspace_path"])
     assert clone_path == (workspaces_dir / "repos" / "org-remote-app").resolve()
-    assert first["branch"] == "factory/issue-1"
+    assert re.fullmatch(r"factory/issue-1-\d{17}", first["branch"]), first["branch"]
     assert first["stack"] == "python"
     assert first["test_command"] == "uv run pytest"
 

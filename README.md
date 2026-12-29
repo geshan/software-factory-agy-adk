@@ -2,7 +2,7 @@
 
 A basic multi-agent software factory built with **Google ADK (`>=2.17.1`)**, the local **Google Antigravity Python SDK (`google-antigravity`)**, **Vertex AI Gemini models**, and **`uv`**.
 
-Given a GitHub Issue (or a Jira ticket via optional Atlassian MCP) targeting a GitHub repository, the factory clones the repo into `.factory_workspaces/repos/`, plans a technical specification, implements code and unit tests on a dedicated `factory/<ticket-id>` branch, gates quality through a fresh-session read-only QA review loop, and opens a Draft Pull Request when QA passes.
+Given a GitHub Issue (or a Jira ticket via optional Atlassian MCP) targeting a GitHub repository, the factory clones the repo into `.factory_workspaces/repos/`, plans a technical specification, implements code and unit tests on a dedicated `factory/<ticket-id>-<YYYYMMDDHHMMSSmmm>` branch, gates quality through a fresh-session read-only QA review loop, and opens a Draft Pull Request when QA passes.
 
 ## Four-Agent Hybrid Architecture
 
