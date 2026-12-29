@@ -6,6 +6,8 @@ from typing import Any
 
 from google.adk.agents import LlmAgent, LoopAgent, SequentialAgent
 from google.adk.agents.callback_context import CallbackContext
+from google.adk.agents.context_cache_config import ContextCacheConfig
+from google.adk.apps import App
 from google.genai.types import Content, Part
 
 from .agents import QaEngineerAgent, SoftwareEngineerAgent, build_team_lead_agent
@@ -157,3 +159,8 @@ def build_root_agent(
 
 
 root_agent = build_root_agent()
+app = App(
+    name="software_factory",
+    root_agent=root_agent,
+    context_cache_config=ContextCacheConfig(),
+)

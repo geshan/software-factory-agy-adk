@@ -15,7 +15,7 @@ from google.adk.agents.run_config import RunConfig, StreamingMode
 from google.adk.runners import InMemoryRunner
 from google.genai.types import Content, Part
 
-from .agent import root_agent
+from .agent import app, root_agent
 from .config import default_ticket_id, load_config
 from .tools import detect_stack
 
@@ -153,9 +153,9 @@ def _format_brief_response(response: Any) -> str:
 
 async def _execute_run(prompt: str) -> str:
     print("Starting Software Factory run...", flush=True)
-    runner = InMemoryRunner(agent=root_agent, app_name="software_factory")
+    runner = InMemoryRunner(app=app)
     session = await runner.session_service.create_session(
-        app_name="software_factory",
+        app_name=app.name,
         user_id="cli-user",
     )
     streamed_author: str | None = None
