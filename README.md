@@ -20,7 +20,6 @@ If QA does not pass within `LoopAgent(max_iterations=3)` (1 initial build plus u
 - **`uv`** (with Python `>=3.11`)
 - **Google Cloud ADC** with Vertex AI enabled (`GOOGLE_GENAI_USE_VERTEXAI=TRUE`, `GOOGLE_CLOUD_PROJECT`, `GOOGLE_CLOUD_LOCATION=global`, `gcloud auth application-default login` if not running in Cloud Shell; no `GEMINI_API_KEY` required)
 - **`gh` CLI** (`gh auth login`) for GitHub Issues, repo cloning, and Draft PRs
-- **Optional `agy` CLI** for interactive Antigravity CLI demos (see `CODELAB.md` for `agy --dangerously-skip-permissions` guidance)
 - **Optional Atlassian/Jira MCP** (`JIRA_URL`, `JIRA_USERNAME`, `JIRA_API_TOKEN`, or `ATLASSIAN_MCP_URL`)
 
 ## Quickstart
@@ -61,4 +60,4 @@ uv run factory run --issue https://github.com/geshan/sw-factory-sample-app-items
 
 ## Workshop Guide
 
-Follow **[`CODELAB.md`](CODELAB.md)** for the full step-by-step Google Cloud Shell workshop, including pre-clone architecture walkthrough, PoC permission shortcuts, Python (`sw-factory-sample-app-items-py`) Issue-to-Draft-PR walkthrough, and Node.js repository walkthroughs.
+Follow **[`codelab/CODELAB.md`](codelab/CODELAB.md)** for the full step-by-step Google Cloud Shell workshop, including pre-clone architecture walkthrough, Python (`sw-factory-sample-app-items-py`) Issue-to-Draft-PR walkthrough, and Node.js repository walkthroughs.

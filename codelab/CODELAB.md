@@ -1,26 +1,70 @@
-# Software Factory Codelab: Google ADK + Antigravity SDK in Google Cloud Shell
+author: Geshan Manandhar
+summary: Run a basic software factory (GitHub -> Code -> PR) using Google Antigravity SDK and Google ADK
+id: codelab-software-factory-agy-adk
+categories: codelab,markdown
+environments: Web
+status: Published
+feedback link: https://geshan.com.np
+
+# Run a basic software factory with Google Antigravity SDK + Google ADK in Google Cloud Shell
+
+
+## Introduction
+Duration: 0:02:00
 
 In this hands-on workshop, you will run a 4-agent **Software Factory** proof of concept using **Google ADK (`>=2.17.1`)**, the local **Google Antigravity Python SDK (`google-antigravity`)**, **Vertex AI Gemini models**, and **`uv`** inside Google Cloud Shell.
 
 By the end of the lab, you will:
 
-1. Understand the 4-agent hybrid architecture (`LlmAgent`, `ManagedAgent`, and two local `google-antigravity` `BaseAgent` workers) and why no A2A protocol is needed.
+1. Understand the 4-agent hybrid architecture (`LlmAgent`, `ManagedAgent`, and two local `google-antigravity` `BaseAgent` workers).
 2. Fork the standalone Python sample app repository ([sw-factory-sample-app-items-py](https://github.com/geshan/sw-factory-sample-app-items-py)) and run the factory from a GitHub Issue through to a Draft Pull Request.
 3. Run the factory against any GitHub Python (`uv`/`pytest`) or Node.js (`package.json`/`npm test`) repository cloned into `.factory_workspaces/repos/`.
 
 ## Workshop Prerequisites
+Duration: 0:02:00
 
 Before starting, ensure you have:
 
-- A **Google Cloud Project** with the **Vertex AI API** (`aiplatform.googleapis.com`) enabled and billing active.
+- A **Google Cloud account** with an active billing account (you will create the project and activate Gemini Platform in the next step).
 - Access to **Google Cloud Shell** (or a local terminal with `gcloud`, `git`, `python >= 3.11`, and `gh` installed).
 - A **GitHub account** to fork the repository, create a sample issue, and inspect a Draft Pull Request.
 - Optional: **Node.js and `npm`** if you want to run Walkthrough B against a Node.js target repository.
 - Optional: **Atlassian/Jira credentials** (`JIRA_URL`, `JIRA_USERNAME`, `JIRA_API_TOKEN`) or an `ATLASSIAN_MCP_URL` endpoint if you want to test Jira MCP ticket fetching.
 
-## 1. Project Structure & Architecture (Read Before Cloning)
+## Gemini Platform in GCP
+Duration: 0:05:00
 
-Review the repository structure and agent design before cloning the codebase so every file and runtime boundary makes sense as you run the lab.
+Before running the software factory, create a dedicated Google Cloud project and activate **Gemini Platform** (formerly Vertex AI) so the factory can call Gemini models and ADK Managed Agents through `aiplatform.googleapis.com`.
+
+1. Go to the Google Cloud Console [Create a Project](https://console.cloud.google.com/projectcreate) page and create a new project with **Project name** and **Project ID** set to `software-factory-agy-adk` (if the ID is already taken globally, click **Edit** to pick a unique ID such as `software-factory-agy-adk-<initials>`), then click **Create**:
+
+   ![Create a new GCP project software-factory-agy-adk](images/gcp-create-project.jpg)
+
+2. Once the project is created, make sure `software-factory-agy-adk` is selected in the top project switcher and that an active **Billing account** is linked to it.
+
+3. Open **Gemini Platform** from the Google Cloud Console by typing `gemini platform` in the top search bar (searching `vertex` also surfaces `Vertex AI (Gemini Platform)`):
+
+   ![Search gemini platform on Google Cloud Console](images/gcp-search-gemini-platform.jpg)
+
+4. Click **Gemini Platform** in the search results.
+
+5. On the **Gemini Platform** Overview page, click **Enable APIs** (in the top banner or under **Set up** -> **Get started with Generative AI**) to activate the required APIs. This can take a minute:
+
+   ![Enable Gemini Platform APIs on Google Cloud Console](images/gcp-enable-gemini-platform-apis.jpg)
+
+### Activate via Google Cloud Shell (Alternative)
+
+You can also activate the required API (`aiplatform.googleapis.com`) directly from [Google Cloud Shell](https://shell.cloud.google.com) instead of the Console UI:
+
+```bash
+gcloud config set project software-factory-agy-adk
+gcloud services enable aiplatform.googleapis.com --project=software-factory-agy-adk
+```
+
+## Project Structure & Architecture
+Duration: 0:04:00
+
+Review the repository structure and agent design before cloning the codebase so every file and runtime boundary makes sense as you run the lab. This is an important read.
 
 ### Repository Layout
 
@@ -30,7 +74,9 @@ software-factory-agy-adk/
 ├── uv.lock                          # Locked dependency graph for reproducible `uv sync`
 ├── .env.example                     # Template for Vertex AI ADC, model IDs, workspace dir, and Jira MCP
 ├── README.md                        # Quickstart and architecture overview
-├── CODELAB.md                       # This Cloud Shell workshop guide
+├── codelab/
+│   ├── CODELAB.md                   # This Cloud Shell workshop guide
+│   └── images/                      # Workshop screenshots and diagrams
 ├── sw_factory/                      # Software Factory codebase and test suite
 │   ├── software_factory/            # Four-agent hybrid implementation (strictly 1 agent per file)
 │   │   ├── __init__.py              # Exports `agent` and `root_agent` for `adk web sw_factory` / `adk run`
@@ -51,36 +97,7 @@ software-factory-agy-adk/
 
 This PoC intentionally avoids the Agent2Agent (A2A) network protocol. Instead, ADK coordinates all four agents in-process:
 
-```text
-User / CLI / adk web
-        |
-        v
-[1. software_factory_coordinator (LlmAgent in agent.py)]
-  - Calls fetch_github_issue (or Atlassian MCP) if a ticket reference is given
-  - Calls prepare_workspace (clones or refreshes GitHub repo, checks out branch, detects stack)
-  - Transfers to factory_pipeline (sub_agent, streaming live events)
-        |
-        v
-[SequentialAgent: factory_pipeline]
-  |
-  +-> [2. team_lead (ManagedAgent in team_lead.py)]
-  |     Writes crisp technical specification & acceptance criteria into state["tech_spec"]
-  |
-  +-> [LoopAgent: swe_qa_loop (max_iterations=3)]
-        |
-        +-> [3. software_engineer (BaseAgent -> local Antigravity Agent)]
-        |     Implements feature + unit tests in workspace, runs pytest or npm test
-        |
-        +-> [4. qa_engineer (BaseAgent -> fresh read-only Antigravity Agent)]
-              Inspects git diff, verifies spec + test thoroughness, runs tests
-              - On VERDICT: PASS -> sets escalate=True, exits LoopAgent early
-              - On VERDICT: FAIL -> returns feedback for next SWE retry (max 2 retries)
-        |
-        v
-[factory_pipeline after_agent_callback (_publish_draft_pr_if_passed)]:
-  - If state["qa_verdict"] == "PASS": calls create_draft_pr (`gh pr create --draft`)
-  - If still FAIL after 3 iterations: escalates QA findings to the human (NO PR opened)
-```
+![Software Factory Orchestration Flow (Google ADK + Antigravity SDK)](images/orchestration-flow.jpg)
 
 ### Why QA Runs in a Fresh Read-Only Session
 
@@ -89,48 +106,21 @@ The **QA Engineer** (`sw_factory/software_factory/agents/qa_engineer.py`) has tw
 1. **Fresh Antigravity Session**: Every QA run instantiates a brand-new `google.antigravity.Agent` with no shared `conversation_id` from the Software Engineer. Sharing SWE's conversation history would bias QA into accepting SWE's assumptions ("grading its own homework").
 2. **SDK-Level Read-Only Policy**: QA configures `policy.deny("edit_file")` and `policy.deny("create_file")` on top of workspace containment. QA can read files, inspect `git diff`, and execute test commands (`uv run pytest` or `npm test`), while the SDK blocks it from editing application code or weakening tests to force a passing build.
 
-## 2. PoC Permission Shortcuts (Important Security Notes)
+> **PoC Security Note:** To keep Cloud Shell demos unattended, both local Antigravity agents pair `policy.allow_all()` with `policy.workspace_only([workspace])` (specific `policy.deny(...)` rules still take precedence). In production, replace `policy.allow_all()` with an explicit tool allowlist and enable command sandboxing (`RunCommandConfig(enable_sandbox=True)`).
 
-This workshop uses two explicit permission shortcuts to keep Cloud Shell demos fast and frictionless. **Do not copy these shortcuts unchanged into production environments.**
-
-### Shortcut 1: `policy.allow_all()` in `software_engineer.py` and `qa_engineer.py`
-
-Both `sw_factory/software_factory/agents/software_engineer.py` and `sw_factory/software_factory/agents/qa_engineer.py` build `LocalAgentConfig` with:
-
-- **SWE**: `policies=[policy.allow_all(), *policy.workspace_only([workspace])]`
-- **QA**: `policies=[policy.allow_all(), policy.deny("edit_file"), policy.deny("create_file"), *policy.workspace_only([workspace])]`
-
-Why this works for the PoC and how Antigravity enforces safety:
-
-- **Workspace containment stays active**: Passing `*policy.workspace_only([workspace])` keeps `localharness` workspace containment enabled so file operations remain scoped to the cloned repository directory.
-- **Policy precedence keeps QA read-only**: Antigravity evaluates policies in strict precedence order (`Specific Deny > Specific Ask > Specific Allow > Wildcard Deny > Wildcard Ask > Wildcard Allow`). That is why `policy.deny("edit_file")` and `policy.deny("create_file")` still block file writes in QA even when `policy.allow_all()` is present.
-- **Production upgrade**: Replace `policy.allow_all()` with an explicit allowlist of approved tools/commands and configure `RunCommandConfig(enable_sandbox=True)` for shell command execution. Both agent files mark this with a `# shortcut:` comment.
-
-### Shortcut 2: `agy --dangerously-skip-permissions` (Optional `agy` CLI)
-
-If you also invoke the standalone Antigravity CLI (`agy`) during Cloud Shell exploration or scripted demos, passing:
-
-```bash
-agy --dangerously-skip-permissions
-```
-
-bypasses interactive confirmation prompts for file edits and shell commands.
-
-- **When to use it**: Only inside an ephemeral, sandboxed workshop environment like Google Cloud Shell where you want unattended CLI demos.
-- **Interactive alternative**: Outside demos, run `agy` **without** `--dangerously-skip-permissions` so you review and confirm each sensitive action interactively.
-
-## 3. Google Cloud Shell Setup
+## Google Cloud Shell Setup
+Duration: 0:07:00
 
 Open **Google Cloud Shell** in your browser (`https://shell.cloud.google.com`) and complete the following steps.
 
-### Step 3.1: Fork the Repository on GitHub
+### Fork the Repository on GitHub
 
 Walkthrough A creates a GitHub Issue and opens a Draft PR on your own repository so you do not need write access to upstream.
 
 1. Open the repository on GitHub and click **Fork** to create `https://github.com/<YOUR_GITHUB_USERNAME>/software-factory-agy-adk`.
 2. Note your fork slug (`<YOUR_GITHUB_USERNAME>/software-factory-agy-adk`) for the commands below.
 
-### Step 3.2: Check or Install `uv`
+### Check or Install `uv`
 
 In Cloud Shell, verify whether `uv` is installed:
 
@@ -144,7 +134,7 @@ If you just installed `uv`, reload your shell PATH (for example `source "$HOME/.
 uv --version
 ```
 
-### Step 3.3: Clone Your Fork and Sync Dependencies
+### Clone Your Fork and Sync Dependencies
 
 Clone your fork and install the locked Python environment with `uv sync`:
 
@@ -156,7 +146,7 @@ uv sync
 
 `uv sync` installs `google-adk`, `google-antigravity`, `pydantic`, `python-dotenv`, and `pytest` into a project-local `.venv/`.
 
-### Step 3.4: Configure `.env` and Vertex AI ADC
+### Configure `.env` and Vertex AI ADC
 
 Copy `.env.example` to `.env`:
 
@@ -176,7 +166,7 @@ Open `.env` and set `GOOGLE_CLOUD_PROJECT` (plus optional `GITHUB_REPO`):
 
 ```dotenv
 GOOGLE_GENAI_USE_VERTEXAI=TRUE
-GOOGLE_CLOUD_PROJECT=<your-gcp-project-id>
+GOOGLE_CLOUD_PROJECT=software-factory-agy-adk
 GOOGLE_CLOUD_LOCATION=global
 
 FACTORY_MODEL=gemini-4-hydrogen
@@ -195,7 +185,7 @@ Verify ADC is active (if running outside Cloud Shell or if ADC is missing, run `
 gcloud auth application-default print-access-token > /dev/null 2>&1 || gcloud auth application-default login
 ```
 
-### Step 3.5: Authenticate the GitHub CLI (`gh`)
+### Authenticate the GitHub CLI (`gh`)
 
 Verify `gh` is installed and logged in so the factory can read GitHub Issues, clone external repos, and create Draft PRs:
 
@@ -205,7 +195,7 @@ gh auth status || gh auth login
 
 If prompted by `gh auth login`, choose **GitHub.com**, **HTTPS**, and authenticate via browser or token.
 
-### Step 3.6: Optional Atlassian/Jira MCP Configuration
+### Optional Atlassian/Jira MCP Configuration
 
 If you want to fetch tickets from Jira, add either set of variables to `.env`:
 
@@ -222,7 +212,7 @@ If you want to fetch tickets from Jira, add either set of variables to `.env`:
 
 When these variables are unset, Jira MCP stays disabled and the factory works cleanly with GitHub Issues.
 
-### Step 3.7: Verify the Installation Offline
+### Verify the Installation Offline
 
 Run the built-in checks and test suite before calling live models:
 
@@ -234,11 +224,12 @@ uv run pytest
 
 Confirm all tests in `sw_factory/tests/` pass and `uv run factory check` reports your config, tools, `gh` status, and `root_agent` wiring.
 
-## 4. Walkthrough A: Python Sample Repo (`sw-factory-sample-app-items-py`)
+## Walkthrough A: Python Sample Repo
+Duration: 0:09:00
 
 In this walkthrough, you will add a real feature to the standalone Python FastAPI sample repository ([geshan/sw-factory-sample-app-items-py](https://github.com/geshan/sw-factory-sample-app-items-py)) starting from a GitHub Issue on your fork and ending with a Draft Pull Request.
 
-### Step 4.1: Fork the Sample Repo and Create a GitHub Issue
+### Fork the Sample Repo and Create a GitHub Issue
 
 Fork `geshan/sw-factory-sample-app-items-py` to your GitHub account (or via `gh repo fork geshan/sw-factory-sample-app-items-py --clone=false`), then create an issue on your fork:
 
@@ -255,11 +246,11 @@ gh issue create \
 
 Note the issue number printed by `gh issue create` (for example, `#1`).
 
-### Step 4.2: Run the Factory (CLI or ADK Web UI)
+### Run the Factory (CLI or ADK Web UI)
 
 You can run Walkthrough A using either the `factory` CLI or the ADK Web UI.
 
-#### Option 1: Run via `factory` CLI
+#### Run via `factory` CLI
 
 ```bash
 uv run factory run \
@@ -269,7 +260,7 @@ uv run factory run \
 
 (You can also pass a full issue URL directly without `--repo`: `uv run factory run --issue https://github.com/<YOUR_GITHUB_USERNAME>/sw-factory-sample-app-items-py/issues/1`.)
 
-#### Option 2: Run via ADK Web UI (`adk web`)
+#### Run via ADK Web UI (`adk web`)
 
 1. Start the ADK Web server in Cloud Shell:
    ```bash
@@ -284,7 +275,7 @@ uv run factory run \
 
 (For an interactive terminal chat without the web UI, you can also run `uv run adk run sw_factory/software_factory`.)
 
-### Step 4.3: Watch the Team Lead -> SWE -> QA Loop
+### Watch the Team Lead -> SWE -> QA Loop
 
 As the pipeline executes, observe the sequence of events:
 
@@ -295,7 +286,7 @@ As the pipeline executes, observe the sequence of events:
    - If QA returns `VERDICT: FAIL`, the `LoopAgent` passes `qa_feedback` back to SWE for up to 2 remediation attempts (`max_iterations=3`).
    - If QA returns `VERDICT: PASS`, QA emits `escalate=True` to exit the loop early, and `factory_pipeline`'s `after_agent_callback` commits, pushes `factory/issue-1-<YYYYMMDDHHMMSSmmm>`, and opens the Draft PR.
 
-### Step 4.4: Inspect the Resulting Draft PR and Cloned Repo
+### Inspect the Resulting Draft PR and Cloned Repo
 
 List and inspect the Draft PR created on your fork:
 
@@ -312,7 +303,8 @@ git -C .factory_workspaces/repos/<YOUR_GITHUB_USERNAME>-sw-factory-sample-app-it
 
 If QA fails after all 3 loop iterations, no Draft PR is opened and the factory prints the final QA findings so you can review what failed.
 
-## 5. Walkthrough B: Node.js & Other GitHub Repositories
+## Walkthrough B: Node.js & Other GitHub Repositories
+Duration: 0:05:00
 
 The same factory works against any Python or Node.js GitHub repository cloned into `.factory_workspaces/repos/<repo-slug>/`.
 
@@ -325,7 +317,7 @@ In `sw_factory/software_factory/tools.py`, `detect_stack(workspace_path)` inspec
 
 Team Lead, Software Engineer, and QA Engineer read `stack` and `test_command` from session state so their specs, code changes, test files, and test commands automatically adapt to Python or Node.js.
 
-### Step 5.1: Run Against Any Node.js GitHub Repository
+### Run Against Any Node.js GitHub Repository
 
 First confirm Node.js and `npm` are available in Cloud Shell:
 
@@ -343,7 +335,8 @@ uv run factory run \
 
 `prepare_workspace` clones into `.factory_workspaces/repos/<repo-slug>/`, `detect_stack` sets `stack="nodejs"` and `test_command="npm test"`, and the SWE/QA agents implement and verify the change using `npm test` before opening a Draft PR.
 
-## 6. Troubleshooting & Cleanup
+## Troubleshooting & Cleanup
+Duration: 0:04:00
 
 ### Common Issues
 
