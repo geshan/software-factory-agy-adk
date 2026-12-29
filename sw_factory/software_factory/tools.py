@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 import re
 import shutil
 import subprocess
@@ -12,15 +11,16 @@ from typing import Any
 
 from google.adk.tools.mcp_tool import (
     McpToolset,
-    StdioConnectionParams,
     StreamableHTTPConnectionParams,
 )
 from google.adk.tools.tool_context import ToolContext
-from mcp import StdioServerParameters
 
 from .config import FactoryConfig, default_ticket_id, load_config, sanitize_slug, timestamp_ms
 
 _TRAILING_MS_TS_RE = re.compile(r"-\d{17}$")
+_JIRA_KEY_RE = re.compile(r"^([A-Z][A-Z0-9_]+)-(\d+)$")
+_NON_JIRA_PREFIXES = {"ISSUE", "GH", "TICKET", "TASK", "PR"}
+_ISSUE_NUM_SLUG_RE = re.compile(r"^issue-(\d+)$", re.IGNORECASE)
 
 _IGNORE_DIRS = {
     ".git",
@@ -286,9 +286,27 @@ def _prepare_remote_repo(
     return repo_dir, base_ref, repo_kind
 
 
+def _looks_like_jira_key(raw: str) -> bool:
+    match = _JIRA_KEY_RE.match(raw.strip())
+    return bool(match and match.group(1) not in _NON_JIRA_PREFIXES)
+
+
+def _github_repo_from_target(target: str) -> str:
+    cleaned = target.strip().rstrip("/")
+    if cleaned.endswith(".git"):
+        cleaned = cleaned[:-4]
+    if _is_github_shorthand(cleaned):
+        return cleaned
+    match = re.search(r"github\.com[:/]([^/]+/[^/]+)$", cleaned)
+    return match.group(1) if match else ""
+
+
 def prepare_workspace(
     repo: str = "",
     ticket_id: str = "",
+    ticket_source: str = "",
+    ticket_summary: str = "",
+    jira_site_url: str = "",
     tool_context: ToolContext | None = None,
 ) -> dict[str, Any]:
     """Clone or refresh a GitHub repository into .factory_workspaces/repos/ on a fresh branch."""
@@ -321,6 +339,17 @@ def prepare_workspace(
     stack_info = detect_stack(workspace_path)
     repo_summary = summarize_repo(workspace_path)
 
+    pending_gh = bool(tool_context.state.pop("_github_issue_pending", False)) if tool_context is not None else False
+    explicit_source = ticket_source.strip().lower()
+    if explicit_source == "jira":
+        resolved_source = "jira"
+    elif explicit_source == "github" or pending_gh:
+        resolved_source = "github"
+    elif _looks_like_jira_key(resolved_ticket_id):
+        resolved_source = "jira"
+    else:
+        resolved_source = ""
+
     if tool_context is not None:
         tool_context.state["workspace_path"] = str(workspace_path)
         tool_context.state["branch"] = branch
@@ -329,7 +358,30 @@ def prepare_workspace(
         tool_context.state["test_command"] = stack_info["test_command"]
         tool_context.state["repo_summary"] = repo_summary
         tool_context.state["ticket_id"] = resolved_ticket_id
+        tool_context.state["ticket_source"] = resolved_source
         tool_context.state["repo_kind"] = repo_kind
+        if resolved_source == "jira":
+            tool_context.state["jira_issue_key"] = resolved_ticket_id.upper()
+            tool_context.state["jira_site_url"] = jira_site_url.strip() or (config.jira_url or "")
+            tool_context.state["github_issue_ref"] = ""
+            tool_context.state["github_issue_repo"] = ""
+            tool_context.state["ticket_summary"] = ticket_summary.strip()
+        elif resolved_source == "github":
+            tool_context.state["jira_issue_key"] = ""
+            tool_context.state["jira_site_url"] = ""
+            if ticket_summary.strip():
+                tool_context.state["ticket_summary"] = ticket_summary.strip()
+            if not pending_gh:
+                issue_match = _ISSUE_NUM_SLUG_RE.match(resolved_ticket_id)
+                tool_context.state["github_issue_ref"] = issue_match.group(1) if issue_match else ""
+                tool_context.state["github_issue_repo"] = _github_repo_from_target(clean_target)
+        else:
+            tool_context.state["jira_issue_key"] = ""
+            tool_context.state["jira_site_url"] = ""
+            tool_context.state["github_issue_ref"] = ""
+            tool_context.state["github_issue_repo"] = ""
+            if ticket_summary.strip():
+                tool_context.state["ticket_summary"] = ticket_summary.strip()
         # Reset per-run pipeline state so multi-turn sessions start clean.
         tool_context.state["tech_spec"] = ""
         tool_context.state["swe_summary"] = ""
@@ -337,6 +389,7 @@ def prepare_workspace(
         tool_context.state["qa_feedback"] = ""
         tool_context.state["loop_iteration"] = 0
         tool_context.state["swe_error"] = ""
+        tool_context.state["ticket_update_result"] = {}
 
     return {
         "ok": True,
@@ -348,6 +401,7 @@ def prepare_workspace(
         "manifest": stack_info["manifest"],
         "repo_summary": repo_summary,
         "ticket_id": resolved_ticket_id,
+        "ticket_source": resolved_source,
         "repo_kind": repo_kind,
     }
 
@@ -390,7 +444,15 @@ def fetch_github_issue(
     ).strip()
 
     if tool_context is not None:
+        issue_url = str(data.get("url") or "").strip()
+        issue_num = data.get("number")
+        resolved_ref = issue_url or (str(issue_num) if issue_num is not None else str(issue_ref).strip())
         tool_context.state["ticket_summary"] = summary
+        tool_context.state["ticket_source"] = "github"
+        tool_context.state["github_issue_ref"] = resolved_ref
+        tool_context.state["github_issue_repo"] = effective_repo
+        tool_context.state["jira_issue_key"] = ""
+        tool_context.state["_github_issue_pending"] = True
 
     return {
         "ok": True,
@@ -508,33 +570,39 @@ def create_draft_pr(
     return {"ok": True, "url": pr_url, "branch": branch, "draft": True}
 
 
+def comment_on_github_issue(
+    issue_ref: str,
+    pr_url: str,
+    repo: str = "",
+) -> dict[str, Any]:
+    """Post the opened Draft PR link as a comment on a GitHub issue via gh CLI."""
+    clean_ref = str(issue_ref).strip()
+    clean_pr = pr_url.strip()
+    if not clean_ref or not clean_pr:
+        return {"ok": False, "source": "github", "error": "issue_ref and pr_url are required"}
+
+    cmd = ["gh", "issue", "comment", clean_ref, "--body", f"Draft PR opened: {clean_pr}"]
+    effective_repo = repo.strip() or (load_config().github_repo or "")
+    if effective_repo and not clean_ref.startswith(("http://", "https://")):
+        cmd.extend(["-R", effective_repo])
+
+    res = _run_cmd(cmd, timeout=30)
+    if res.returncode != 0:
+        err = res.stderr.strip() or f"gh issue comment exited with status {res.returncode}"
+        return {"ok": False, "source": "github", "issue_ref": clean_ref, "error": err}
+
+    return {"ok": True, "source": "github", "issue_ref": clean_ref, "pr_url": clean_pr}
+
+
 def build_atlassian_mcp_toolset(config: FactoryConfig) -> McpToolset | None:
-    """Construct an ADK McpToolset for Jira/Atlassian when configured, else None."""
-    mode = config.jira_mcp_mode()
-    if mode == "http" and config.atlassian_mcp_url:
-        return McpToolset(
-            connection_params=StreamableHTTPConnectionParams(
-                url=config.atlassian_mcp_url,
-            )
+    """Construct an ADK Streamable HTTP McpToolset for Atlassian v2 remote MCP when configured."""
+    if config.jira_mcp_mode() != "http" or not config.atlassian_mcp_url:
+        return None
+    headers = config.atlassian_auth_headers()
+    return McpToolset(
+        connection_params=StreamableHTTPConnectionParams(
+            url=config.atlassian_mcp_url,
+            headers=headers or None,
+            timeout=20.0,
         )
-    if mode == "stdio" and config.jira_url and config.jira_username and config.jira_api_token:
-        # shortcut: passes Jira credentials directly via stdio env for PoC, use Secret Manager / OAuth for production
-        env = dict(os.environ)
-        env.update(
-            {
-                "JIRA_URL": config.jira_url,
-                "JIRA_USERNAME": config.jira_username,
-                "JIRA_API_TOKEN": config.jira_api_token,
-            }
-        )
-        return McpToolset(
-            connection_params=StdioConnectionParams(
-                server_params=StdioServerParameters(
-                    command="uvx",
-                    args=["mcp-atlassian"],
-                    env=env,
-                ),
-                timeout=30.0,
-            )
-        )
-    return None
+    )

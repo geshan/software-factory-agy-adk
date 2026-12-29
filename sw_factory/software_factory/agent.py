@@ -23,13 +23,13 @@ _COORDINATOR_INSTRUCTION = """You are the Software Factory Coordinator for GitHu
 
 Follow this workflow strictly for every request:
 1. Issue / Ticket Intake:
-   - Fetch the GitHub issue using `fetch_github_issue` (or fetch the Jira issue via Atlassian MCP tools if a Jira key is provided).
+   - Fetch the GitHub issue using `fetch_github_issue` (or fetch the Jira issue via Atlassian v2 MCP tools such as `getJiraIssue`, passing the Jira site URL as `cloudId` when provided).
    - If the user did not supply a GitHub repository (`owner/repo` or URL) or an issue reference, ask for it before continuing.
 2. Workspace Preparation:
-   - Call `prepare_workspace` with `repo` (`owner/repo` or GitHub URL) and `ticket_id` (for example, `issue-1` or `proj-42`).
+   - Call `prepare_workspace` with `repo` (`owner/repo` or GitHub URL), `ticket_id` (for example, `issue-1` or `PROJ-42`), and `ticket_source` (`"github"` or `"jira"`). For Jira tickets, also pass `jira_site_url` (when known) and `ticket_summary` containing the fetched Jira key, title, description, and acceptance criteria so Team Lead has full context.
 3. Engineering & Delivery Pipeline:
    - Transfer directly to `factory_pipeline` using `transfer_to_agent(agent_name="factory_pipeline")`.
-   - Do NOT call `create_draft_pr` yourself before transferring; `factory_pipeline` runs Team Lead (`team_lead`), the SWE + QA retry loop (`swe_qa_loop`, max 3 iterations), and automatically opens a Draft PR when `qa_verdict == "PASS"` (or escalates QA failures if QA does not pass)."""
+   - Do NOT call `create_draft_pr` yourself before transferring; `factory_pipeline` runs Team Lead (`team_lead`), the SWE + QA retry loop (`swe_qa_loop`, max 3 iterations), opens a Draft PR when `qa_verdict == "PASS"`, and updates the Jira ticket (moving it to In Progress / next status and commenting the PR link) or comments the PR link on the GitHub issue."""
 
 
 def _build_pr_title(ticket_id: str, ticket_summary: str) -> str:
@@ -40,8 +40,18 @@ def _build_pr_title(ticket_id: str, ticket_summary: str) -> str:
     return f"feat({ticket_id}): automated software factory change"
 
 
-def _publish_draft_pr_if_passed(callback_context: CallbackContext) -> Content:
-    """Open a Draft PR after factory_pipeline finishes if QA passed, else escalate QA findings."""
+def _resolve_swe_agent(callback_context: CallbackContext) -> SoftwareEngineerAgent:
+    inv_ctx = getattr(callback_context, "_invocation_context", None)
+    agent = getattr(inv_ctx, "agent", None)
+    if agent is not None and hasattr(agent, "find_sub_agent"):
+        found = agent.find_sub_agent("software_engineer")
+        if isinstance(found, SoftwareEngineerAgent):
+            return found
+    return SoftwareEngineerAgent(name="software_engineer", config=load_config())
+
+
+async def _publish_draft_pr_if_passed(callback_context: CallbackContext) -> Content:
+    """Open a Draft PR after factory_pipeline finishes if QA passed, then update the ticket."""
     state = callback_context.state
     qa_verdict = str(state.get("qa_verdict", "")).strip()
     qa_feedback = str(state.get("qa_feedback", "")).strip()
@@ -77,11 +87,28 @@ def _publish_draft_pr_if_passed(callback_context: CallbackContext) -> Content:
     state["pr_result"] = pr_result
 
     if pr_result.get("ok") and pr_result.get("url"):
-        text = (
-            f"QA passed. Draft PR opened: {pr_result['url']}\n"
-            f"Branch: {pr_result.get('branch', branch)}\n"
-            f"Workspace: {workspace}"
-        )
+        swe_agent = _resolve_swe_agent(callback_context)
+        ticket_update = await swe_agent.update_ticket_after_pr(state=state, pr_url=pr_result["url"])
+        state["ticket_update_result"] = ticket_update
+
+        lines = [
+            f"QA passed. Draft PR opened: {pr_result['url']}",
+            f"Branch: {pr_result.get('branch', branch)}",
+            f"Workspace: {workspace}",
+        ]
+        source = ticket_update.get("source")
+        if ticket_update.get("ok") and not ticket_update.get("skipped"):
+            if source == "github":
+                lines.append(f"GitHub issue commented: {ticket_update.get('issue_ref', '')}")
+            elif source == "jira":
+                lines.append(
+                    f"Jira ticket {ticket_update.get('issue_key', '')} updated: "
+                    f"{ticket_update.get('summary', '')}"
+                )
+        elif not ticket_update.get("ok"):
+            detail = ticket_update.get("error") or ticket_update.get("reason") or "unknown error"
+            lines.append(f"Ticket update ({source or 'unknown'}) skipped/failed: {detail}")
+        text = "\n".join(lines)
     elif pr_result.get("ok") and pr_result.get("skipped"):
         text = (
             f"QA passed. Draft PR skipped ({pr_result.get('reason', 'local only')}).\n"

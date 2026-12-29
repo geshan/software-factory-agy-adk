@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import AsyncGenerator, Callable
+from collections.abc import AsyncGenerator, Callable, Mapping
 from typing import Any
 
 from google.adk.agents import BaseAgent
@@ -16,8 +16,21 @@ from google.genai.types import Content, Part
 from pydantic import Field
 
 from ..config import FactoryConfig
+from ..tools import comment_on_github_issue
 
 logger = logging.getLogger(__name__)
+
+
+def _build_antigravity_atlassian_mcp(config: FactoryConfig) -> agy_types.BaseMcpServerConfig | None:
+    """Build a Google Antigravity Streamable HTTP MCP config for Atlassian v2 remote MCP."""
+    if config.jira_mcp_mode() != "http" or not config.atlassian_mcp_url:
+        return None
+    headers = config.atlassian_auth_headers()
+    return agy_types.McpStreamableHttpServer(
+        name="atlassian",
+        url=config.atlassian_mcp_url,
+        headers=headers or None,
+    )
 
 
 def _format_tool_call_progress(tool_call: agy_types.ToolCall) -> str:
@@ -195,3 +208,87 @@ class SoftwareEngineerAgent(BaseAgent):
                 }
             ),
         )
+
+    async def update_ticket_after_pr(
+        self,
+        state: Mapping[str, Any],
+        pr_url: str,
+    ) -> dict[str, Any]:
+        """Update the originating Jira ticket or GitHub issue after a Draft PR is opened."""
+        clean_pr_url = pr_url.strip()
+        if not clean_pr_url:
+            return {"ok": False, "skipped": True, "reason": "pr_url is required"}
+
+        ticket_source = str(state.get("ticket_source", "")).strip().lower()
+        jira_key = str(state.get("jira_issue_key", "")).strip()
+        github_ref = str(state.get("github_issue_ref", "")).strip()
+        github_repo = str(state.get("github_issue_repo", "")).strip()
+
+        if ticket_source == "jira" or (not ticket_source and jira_key):
+            resolved_key = jira_key or str(state.get("ticket_id", "")).strip().upper()
+            if not resolved_key:
+                return {"ok": False, "skipped": True, "source": "jira", "reason": "jira_issue_key is not set"}
+
+            atlassian_mcp = _build_antigravity_atlassian_mcp(self.config)
+            if atlassian_mcp is None:
+                return {
+                    "ok": False,
+                    "skipped": True,
+                    "source": "jira",
+                    "issue_key": resolved_key,
+                    "reason": "Atlassian MCP is not configured",
+                }
+
+            agy_config = LocalAgentConfig(
+                vertex=self.config.use_vertexai,
+                project=self.config.project,
+                location=self.config.location,
+                model=self.config.antigravity_model,
+                system_instructions=(
+                    "You are the Software Engineer updating a Jira ticket after opening a Draft PR.\n"
+                    "Use only the configured Atlassian MCP tools."
+                ),
+                mcp_servers=[atlassian_mcp],
+                policies=[policy.deny_all(), policy.allow(atlassian_mcp)],
+            )
+            jira_site = str(state.get("jira_site_url", "")).strip() or (self.config.jira_url or "")
+            site_line = f"Atlassian site (pass as cloudId): {jira_site}\n" if jira_site else ""
+            prompt = (
+                f"A Draft PR has been opened for Jira ticket `{resolved_key}`: {clean_pr_url}\n"
+                f"{site_line}\n"
+                "Complete both actions using the Atlassian v2 MCP tools:\n"
+                f"1. Move `{resolved_key}` to \"In Progress\" (or the equivalent next workflow column/status if named differently).\n"
+                f"2. Add a comment on `{resolved_key}` containing the Draft PR link: {clean_pr_url}\n\n"
+                "Briefly report the updated Jira status and confirm the comment was posted."
+            )
+            try:
+                async with self.agent_factory(agy_config) as agy_agent:
+                    response = await agy_agent.chat(prompt)
+                    summary = (await response.text()).strip()
+            except Exception as exc:
+                logger.warning("Failed to update Jira ticket %s: %s", resolved_key, exc)
+                return {
+                    "ok": False,
+                    "source": "jira",
+                    "issue_key": resolved_key,
+                    "error": str(exc),
+                }
+
+            return {
+                "ok": True,
+                "source": "jira",
+                "issue_key": resolved_key,
+                "pr_url": clean_pr_url,
+                "summary": summary or f"Moved {resolved_key} and commented {clean_pr_url}.",
+            }
+
+        if ticket_source == "github" or (not ticket_source and github_ref):
+            if not github_ref:
+                return {"ok": False, "skipped": True, "source": "github", "reason": "github_issue_ref is not set"}
+            return comment_on_github_issue(
+                issue_ref=github_ref,
+                pr_url=clean_pr_url,
+                repo=github_repo,
+            )
+
+        return {"ok": True, "skipped": True, "reason": "no GitHub issue or Jira ticket recorded"}

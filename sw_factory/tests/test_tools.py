@@ -9,13 +9,13 @@ from types import SimpleNamespace
 import pytest
 from google.adk.tools.mcp_tool import (
     McpToolset,
-    StdioConnectionParams,
     StreamableHTTPConnectionParams,
 )
 
 from software_factory.config import FactoryConfig
 from software_factory.tools import (
     build_atlassian_mcp_toolset,
+    comment_on_github_issue,
     create_draft_pr,
     detect_stack,
     fetch_github_issue,
@@ -242,6 +242,10 @@ def test_fetch_github_issue_success_and_offline_fallback(monkeypatch: pytest.Mon
     assert ok_res["number"] == 12
     assert "GitHub Issue #12: Add health endpoint" in ctx.state["ticket_summary"]
     assert "enhancement" in ctx.state["ticket_summary"]
+    assert ctx.state["ticket_source"] == "github"
+    assert ctx.state["github_issue_ref"] == "https://github.com/acme/app/issues/12"
+    assert ctx.state["github_issue_repo"] == "acme/app"
+    assert ctx.state["jira_issue_key"] == ""
 
     monkeypatch.setattr(
         "software_factory.tools._run_cmd",
@@ -319,27 +323,142 @@ def test_build_atlassian_mcp_toolset_modes() -> None:
     assert build_atlassian_mcp_toolset(FactoryConfig()) is None
     assert (
         build_atlassian_mcp_toolset(
-            FactoryConfig(jira_url="https://jira.example.com", jira_username="user")
+            FactoryConfig(
+                jira_url="https://jira.example.com",
+                jira_username="user@example.com",
+                jira_api_token="secret",
+            )
         )
         is None
     )
 
-    stdio_toolset = build_atlassian_mcp_toolset(
+    basic_toolset = build_atlassian_mcp_toolset(
         FactoryConfig(
-            jira_url="https://jira.example.com",
+            atlassian_mcp_url="https://mcp.atlassian.com/v2/mcp",
             jira_username="user@example.com",
             jira_api_token="secret",
         )
     )
-    assert isinstance(stdio_toolset, McpToolset)
-    assert isinstance(stdio_toolset._connection_params, StdioConnectionParams)
-    assert stdio_toolset._connection_params.server_params.command == "uvx"
-    assert stdio_toolset._connection_params.server_params.args == ["mcp-atlassian"]
-    assert stdio_toolset._connection_params.server_params.env["JIRA_URL"] == "https://jira.example.com"
+    assert isinstance(basic_toolset, McpToolset)
+    assert isinstance(basic_toolset._connection_params, StreamableHTTPConnectionParams)
+    assert basic_toolset._connection_params.url == "https://mcp.atlassian.com/v2/mcp"
+    assert basic_toolset._connection_params.headers["Authorization"].startswith("Basic ")
 
-    http_toolset = build_atlassian_mcp_toolset(
-        FactoryConfig(atlassian_mcp_url="https://mcp.example.com/atlassian")
+    bearer_toolset = build_atlassian_mcp_toolset(
+        FactoryConfig(
+            atlassian_mcp_url="https://mcp.atlassian.com/v2/mcp",
+            atlassian_mcp_token="svc-token-123",
+        )
     )
-    assert isinstance(http_toolset, McpToolset)
-    assert isinstance(http_toolset._connection_params, StreamableHTTPConnectionParams)
-    assert http_toolset._connection_params.url == "https://mcp.example.com/atlassian"
+    assert isinstance(bearer_toolset, McpToolset)
+    assert isinstance(bearer_toolset._connection_params, StreamableHTTPConnectionParams)
+    assert bearer_toolset._connection_params.headers == {"Authorization": "Bearer svc-token-123"}
+
+
+def test_comment_on_github_issue_handles_url_numeric_and_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[list[str]] = []
+
+    def fake_run(args: list[str], cwd: Path | str | None = None, timeout: int = 120) -> subprocess.CompletedProcess[str]:
+        calls.append(args)
+        if args[3] == "999":
+            return subprocess.CompletedProcess(args, 1, "", "issue not found")
+        return subprocess.CompletedProcess(args, 0, "https://github.com/acme/app/issues/12#issuecomment-1\n", "")
+
+    monkeypatch.setattr("software_factory.tools._run_cmd", fake_run)
+
+    # Full issue URL omits -R
+    url_res = comment_on_github_issue(
+        issue_ref="https://github.com/acme/app/issues/12",
+        pr_url="https://github.com/acme/app/pull/55",
+        repo="acme/app",
+    )
+    assert url_res == {
+        "ok": True,
+        "source": "github",
+        "issue_ref": "https://github.com/acme/app/issues/12",
+        "pr_url": "https://github.com/acme/app/pull/55",
+    }
+    assert calls[0] == [
+        "gh",
+        "issue",
+        "comment",
+        "https://github.com/acme/app/issues/12",
+        "--body",
+        "Draft PR opened: https://github.com/acme/app/pull/55",
+    ]
+
+    # Numeric issue passes -R repo
+    num_res = comment_on_github_issue(
+        issue_ref="12",
+        pr_url="https://github.com/acme/app/pull/55",
+        repo="acme/app",
+    )
+    assert num_res["ok"] is True
+    assert calls[1] == [
+        "gh",
+        "issue",
+        "comment",
+        "12",
+        "--body",
+        "Draft PR opened: https://github.com/acme/app/pull/55",
+        "-R",
+        "acme/app",
+    ]
+
+    # Error path returns ok=False cleanly
+    err_res = comment_on_github_issue(issue_ref="999", pr_url="https://github.com/acme/app/pull/55", repo="acme/app")
+    assert err_res["ok"] is False
+    assert "issue not found" in err_res["error"]
+
+
+def test_prepare_workspace_tracks_ticket_source_without_stale_bleed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    seed = _init_git_repo(tmp_path / "seed", {"pyproject.toml": "[project]\nname='x'\n"})
+    bare_dir = tmp_path / "org"
+    bare_dir.mkdir()
+    bare = bare_dir / "app.git"
+    subprocess.run(["git", "clone", "--bare", str(seed), str(bare)], check=True, capture_output=True)
+    monkeypatch.setenv("FACTORY_WORKSPACES_DIR", str(tmp_path / "ws"))
+
+    # Turn 1: GitHub issue fetched, then workspace prepared
+    ctx = SimpleNamespace(
+        state={
+            "ticket_source": "github",
+            "github_issue_ref": "https://github.com/acme/app/issues/1",
+            "github_issue_repo": "acme/app",
+            "_github_issue_pending": True,
+        }
+    )
+    res1 = prepare_workspace(repo=f"file://{bare}", ticket_id="issue-1", tool_context=ctx)
+    assert res1["ok"] is True
+    assert res1["ticket_source"] == "github"
+    assert ctx.state["github_issue_ref"] == "https://github.com/acme/app/issues/1"
+    assert ctx.state["jira_issue_key"] == ""
+
+    # Turn 2 in same session: Jira key auto-detected and stale GitHub issue ref + summary cleared/replaced
+    ctx.state["ticket_summary"] = "Stale GitHub issue summary"
+    res2 = prepare_workspace(
+        repo=f"file://{bare}",
+        ticket_id="PROJ-42",
+        ticket_summary="PROJ-42: Add dark mode",
+        tool_context=ctx,
+    )
+    assert res2["ok"] is True
+    assert res2["ticket_source"] == "jira"
+    assert ctx.state["jira_issue_key"] == "PROJ-42"
+    assert ctx.state["ticket_summary"] == "PROJ-42: Add dark mode"
+    assert ctx.state["github_issue_ref"] == ""
+    assert ctx.state["github_issue_repo"] == ""
+
+    # Turn 3: Explicit ticket_source='jira' handles lowercase keys
+    res3 = prepare_workspace(repo=f"file://{bare}", ticket_id="eng-7", ticket_source="jira", tool_context=ctx)
+    assert res3["ticket_source"] == "jira"
+    assert ctx.state["jira_issue_key"] == "ENG-7"
+
+    # Turn 4: Generic issue-9 without fetch_github_issue is not misclassified as Jira
+    res4 = prepare_workspace(repo=f"file://{bare}", ticket_id="issue-9", tool_context=ctx)
+    assert res4["ticket_source"] == ""
+    assert ctx.state["jira_issue_key"] == ""

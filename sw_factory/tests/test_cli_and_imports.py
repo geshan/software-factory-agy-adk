@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from software_factory import cli
+from software_factory.config import FactoryConfig
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -115,6 +116,73 @@ def test_cli_run_requires_issue_and_repo_and_delegates(
     assert "GitHub Repo: geshan/sw-factory-sample-app-items-py" in captured_prompts[1]
     assert "GitHub Issue: https://github.com/geshan/sw-factory-sample-app-items-py/issues/7" in captured_prompts[1]
     assert "Ticket ID: issue-7" in captured_prompts[1]
+    assert "Ticket Source: github" in captured_prompts[1]
+
+
+def test_cli_run_jira_issue_validation_and_delegation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured_prompts: list[str] = []
+
+    async def fake_execute_run(prompt: str) -> str:
+        captured_prompts.append(prompt)
+        return ""
+
+    monkeypatch.setattr(cli, "_execute_run", fake_execute_run)
+
+    # --issue and --jira-issue are mutually exclusive.
+    with pytest.raises(SystemExit) as exc_both:
+        cli.main(["run", "--issue", "1", "--jira-issue", "PROJ-42", "--repo", "acme/app"])
+    assert exc_both.value.code == 2
+
+    # Fails cleanly if Atlassian MCP is not configured.
+    monkeypatch.setattr(cli, "load_config", lambda: FactoryConfig())
+    with pytest.raises(SystemExit) as exc_no_mcp:
+        cli.main(["run", "--jira-issue", "https://acme.atlassian.net/browse/PROJ-42", "--repo", "acme/app"])
+    assert exc_no_mcp.value.code == 2
+
+    # With Atlassian MCP configured, rejects unparseable Jira input without --ticket-id.
+    monkeypatch.setattr(
+        cli,
+        "load_config",
+        lambda: FactoryConfig(atlassian_mcp_url="https://mcp.example.com/atlassian"),
+    )
+    with pytest.raises(SystemExit) as exc_bad_url:
+        cli.main(["run", "--jira-issue", "https://acme.atlassian.net/projects", "--repo", "acme/app"])
+    assert exc_bad_url.value.code == 2
+
+    # Rejects missing --repo when GITHUB_REPO is unset.
+    with pytest.raises(SystemExit) as exc_no_repo:
+        cli.main(["run", "--jira-issue", "https://acme.atlassian.net/browse/PROJ-42"])
+    assert exc_no_repo.value.code == 2
+
+    # Supports Jira browse URL, board selectedIssue URL, and plain Jira key.
+    rc1 = cli.main(["run", "--jira-issue", "https://acme.atlassian.net/browse/PROJ-42", "--repo", "acme/app"])
+    assert rc1 == 0
+    assert "GitHub Repo: acme/app" in captured_prompts[0]
+    assert "Jira Issue: https://acme.atlassian.net/browse/PROJ-42" in captured_prompts[0]
+    assert "Jira Issue Key: PROJ-42" in captured_prompts[0]
+    assert "Jira Site (cloudId): https://acme.atlassian.net" in captured_prompts[0]
+    assert "Ticket ID: PROJ-42" in captured_prompts[0]
+    assert "Ticket Source: jira" in captured_prompts[0]
+
+    rc2 = cli.main(
+        [
+            "run",
+            "--jira-issue",
+            "https://acme.atlassian.net/jira/software/projects/PROJ/boards/1?selectedIssue=PROJ-77",
+            "--repo",
+            "acme/app",
+        ]
+    )
+    assert rc2 == 0
+    assert "Jira Issue Key: PROJ-77" in captured_prompts[1]
+    assert "Ticket ID: PROJ-77" in captured_prompts[1]
+
+    rc3 = cli.main(["run", "--jira-issue", "eng-9", "--repo", "acme/app"])
+    assert rc3 == 0
+    assert "Jira Issue Key: ENG-9" in captured_prompts[2]
+    assert "Ticket ID: ENG-9" in captured_prompts[2]
 
 
 @pytest.mark.anyio

@@ -496,41 +496,208 @@ async def test_swe_streams_tool_calls_and_sse_chunks(tmp_path: Path) -> None:
     assert events[-1].actions.state_delta["swe_summary"] == "Implemented and tested."
 
 
-def test_publish_draft_pr_callback_gates_on_qa_verdict(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+@pytest.mark.anyio
+async def test_swe_update_ticket_after_pr_github_and_jira(monkeypatch: pytest.MonkeyPatch) -> None:
+    gh_calls: list[dict[str, Any]] = []
+
+    def fake_comment_on_github_issue(*, issue_ref: str, pr_url: str, repo: str = "") -> dict[str, Any]:
+        gh_calls.append({"issue_ref": issue_ref, "pr_url": pr_url, "repo": repo})
+        return {"ok": True, "source": "github", "issue_ref": issue_ref, "pr_url": pr_url}
+
+    monkeypatch.setattr(
+        "software_factory.agents.software_engineer.comment_on_github_issue",
+        fake_comment_on_github_issue,
+    )
+
+    # 1. GitHub issue -> only comments PR link via gh helper, does not launch Antigravity SDK
+    sdk_calls: list[dict[str, Any]] = []
+    swe_gh = SoftwareEngineerAgent(
+        name="software_engineer",
+        config=FactoryConfig(),
+        agent_factory=lambda cfg: _FakeAntigravityAgent(cfg, "should not run", sdk_calls),
+    )
+    gh_res = await swe_gh.update_ticket_after_pr(
+        state={
+            "ticket_source": "github",
+            "github_issue_ref": "https://github.com/acme/repo/issues/3",
+            "github_issue_repo": "acme/repo",
+        },
+        pr_url="https://github.com/acme/repo/pull/10",
+    )
+    assert gh_res["ok"] is True
+    assert gh_res["source"] == "github"
+    assert sdk_calls == []
+    assert gh_calls == [
+        {
+            "issue_ref": "https://github.com/acme/repo/issues/3",
+            "pr_url": "https://github.com/acme/repo/pull/10",
+            "repo": "acme/repo",
+        }
+    ]
+
+    # 2. Jira ticket without Atlassian MCP configured -> skipped gracefully
+    jira_skip = await swe_gh.update_ticket_after_pr(
+        state={"ticket_source": "jira", "jira_issue_key": "PROJ-42"},
+        pr_url="https://github.com/acme/repo/pull/10",
+    )
+    assert jira_skip["ok"] is False
+    assert jira_skip["skipped"] is True
+    assert jira_skip["source"] == "jira"
+    assert sdk_calls == []
+
+    # 3. Jira ticket with Bearer auth on Atlassian v2 remote MCP -> moves to In Progress/next status + comments PR link
+    jira_http_calls: list[dict[str, Any]] = []
+    swe_jira_http = SoftwareEngineerAgent(
+        name="software_engineer",
+        config=FactoryConfig(
+            project="demo-proj",
+            atlassian_mcp_url="https://mcp.atlassian.com/v2/mcp",
+            atlassian_mcp_token="svc-token-xyz",
+        ),
+        agent_factory=lambda cfg: _FakeAntigravityAgent(
+            cfg, "Moved PROJ-42 to In Progress and posted PR link.", jira_http_calls
+        ),
+    )
+    jira_res = await swe_jira_http.update_ticket_after_pr(
+        state={
+            "ticket_source": "jira",
+            "jira_issue_key": "PROJ-42",
+            "jira_site_url": "https://acme.atlassian.net",
+        },
+        pr_url="https://github.com/acme/repo/pull/10",
+    )
+    assert jira_res["ok"] is True
+    assert jira_res["source"] == "jira"
+    assert jira_res["issue_key"] == "PROJ-42"
+    assert len(jira_http_calls) == 1
+    agy_cfg: LocalAgentConfig = jira_http_calls[0]["config"]
+    assert len(agy_cfg.mcp_servers or []) == 1
+    assert isinstance(agy_cfg.mcp_servers[0], agy_types.McpStreamableHttpServer)
+    assert agy_cfg.mcp_servers[0].url == "https://mcp.atlassian.com/v2/mcp"
+    assert agy_cfg.mcp_servers[0].headers == {"Authorization": "Bearer svc-token-xyz"}
+    policy_summary = {(p.tool, p.decision) for p in agy_cfg.policies or []}
+    assert ("*", Decision.DENY) in policy_summary
+    assert ("atlassian/*", Decision.APPROVE) in policy_summary
+    prompt = jira_http_calls[0]["prompt"]
+    assert "PROJ-42" in prompt
+    assert "https://acme.atlassian.net" in prompt
+    assert "In Progress" in prompt
+    assert "https://github.com/acme/repo/pull/10" in prompt
+
+    # 4. Jira ticket with Basic auth API token on Atlassian v2 remote MCP -> configures Basic header
+    jira_basic_calls: list[dict[str, Any]] = []
+    swe_jira_basic = SoftwareEngineerAgent(
+        name="software_engineer",
+        config=FactoryConfig(
+            atlassian_mcp_url="https://mcp.atlassian.com/v2/mcp",
+            jira_url="https://acme.atlassian.net",
+            jira_username="dev@example.com",
+            jira_api_token="secret-token",
+        ),
+        agent_factory=lambda cfg: _FakeAntigravityAgent(cfg, "Updated PROJ-99.", jira_basic_calls),
+    )
+    basic_res = await swe_jira_basic.update_ticket_after_pr(
+        state={"ticket_source": "jira", "jira_issue_key": "PROJ-99"},
+        pr_url="https://github.com/acme/repo/pull/11",
+    )
+    assert basic_res["ok"] is True
+    assert len(jira_basic_calls) == 1
+    basic_srv = jira_basic_calls[0]["config"].mcp_servers[0]
+    assert isinstance(basic_srv, agy_types.McpStreamableHttpServer)
+    assert basic_srv.url == "https://mcp.atlassian.com/v2/mcp"
+    assert basic_srv.headers["Authorization"].startswith("Basic ")
+    assert "https://acme.atlassian.net" in jira_basic_calls[0]["prompt"]
+
+
+@pytest.mark.anyio
+async def test_publish_draft_pr_callback_gates_on_qa_verdict_and_updates_ticket(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     called: list[dict[str, Any]] = []
+    gh_comments: list[dict[str, Any]] = []
 
     def fake_create_draft_pr(**kwargs: Any) -> dict[str, Any]:
         called.append(kwargs)
-        return {"ok": True, "url": "https://github.com/acme/repo/pull/7", "branch": "factory/task-1", "draft": True}
+        return {"ok": True, "url": "https://github.com/acme/repo/pull/7", "branch": "factory/issue-1", "draft": True}
+
+    def fake_comment_on_github_issue(*, issue_ref: str, pr_url: str, repo: str = "") -> dict[str, Any]:
+        gh_comments.append({"issue_ref": issue_ref, "pr_url": pr_url, "repo": repo})
+        return {"ok": True, "source": "github", "issue_ref": issue_ref, "pr_url": pr_url}
 
     monkeypatch.setattr("software_factory.agent.create_draft_pr", fake_create_draft_pr)
+    monkeypatch.setattr(
+        "software_factory.agents.software_engineer.comment_on_github_issue",
+        fake_comment_on_github_issue,
+    )
 
     fail_ctx = SimpleNamespace(
         state={
             "qa_verdict": "FAIL",
             "qa_feedback": "Missing test case",
             "workspace_path": str(tmp_path),
-            "branch": "factory/task-1",
-            "ticket_id": "task-1",
+            "branch": "factory/issue-1",
+            "ticket_id": "issue-1",
+            "ticket_source": "github",
+            "github_issue_ref": "https://github.com/acme/repo/issues/1",
         }
     )
-    fail_content = _publish_draft_pr_if_passed(fail_ctx)
+    fail_content = await _publish_draft_pr_if_passed(fail_ctx)
     assert called == []
+    assert gh_comments == []
     assert "No Draft PR was opened" in fail_content.parts[0].text
     assert fail_ctx.state["pr_result"]["ok"] is False
 
-    pass_ctx = SimpleNamespace(
+    # GitHub issue PASS -> opens Draft PR and comments PR link on issue
+    pass_gh_ctx = SimpleNamespace(
         state={
             "qa_verdict": "PASS",
             "qa_feedback": "VERDICT: PASS",
             "swe_summary": "Added priority filter",
             "workspace_path": str(tmp_path),
-            "branch": "factory/task-1",
-            "ticket_id": "task-1",
+            "branch": "factory/issue-1",
+            "ticket_id": "issue-1",
+            "ticket_source": "github",
+            "github_issue_ref": "https://github.com/acme/repo/issues/1",
+            "github_issue_repo": "acme/repo",
             "ticket_summary": "Add priority filtering",
         }
     )
-    pass_content = _publish_draft_pr_if_passed(pass_ctx)
+    pass_gh_content = await _publish_draft_pr_if_passed(pass_gh_ctx)
     assert len(called) == 1
-    assert "https://github.com/acme/repo/pull/7" in pass_content.parts[0].text
-    assert pass_ctx.state["pr_result"]["ok"] is True
+    assert len(gh_comments) == 1
+    assert gh_comments[0]["pr_url"] == "https://github.com/acme/repo/pull/7"
+    assert "https://github.com/acme/repo/pull/7" in pass_gh_content.parts[0].text
+    assert "GitHub issue commented" in pass_gh_content.parts[0].text
+    assert pass_gh_ctx.state["pr_result"]["ok"] is True
+    assert pass_gh_ctx.state["ticket_update_result"]["ok"] is True
+
+    # Jira ticket PASS -> resolves pipeline's SoftwareEngineerAgent and updates Jira via MCP
+    jira_calls: list[dict[str, Any]] = []
+    root = build_root_agent(
+        FactoryConfig(atlassian_mcp_url="https://mcp.example.com/atlassian"),
+        swe_agent_factory=lambda cfg: _FakeAntigravityAgent(
+            cfg, "Moved PROJ-42 to In Progress and commented PR link.", jira_calls
+        ),
+        include_mcp=False,
+    )
+    pipeline = root.sub_agents[0]
+    pass_jira_ctx = SimpleNamespace(
+        _invocation_context=SimpleNamespace(agent=pipeline),
+        state={
+            "qa_verdict": "PASS",
+            "qa_feedback": "VERDICT: PASS",
+            "swe_summary": "Implemented Jira feature",
+            "workspace_path": str(tmp_path),
+            "branch": "factory/proj-42",
+            "ticket_id": "PROJ-42",
+            "ticket_source": "jira",
+            "jira_issue_key": "PROJ-42",
+            "ticket_summary": "Implement Jira feature",
+        },
+    )
+    pass_jira_content = await _publish_draft_pr_if_passed(pass_jira_ctx)
+    assert len(jira_calls) == 1
+    assert "PROJ-42" in jira_calls[0]["prompt"]
+    assert "https://github.com/acme/repo/pull/7" in jira_calls[0]["prompt"]
+    assert "Jira ticket PROJ-42 updated" in pass_jira_content.parts[0].text
+    assert pass_jira_ctx.state["ticket_update_result"]["ok"] is True
