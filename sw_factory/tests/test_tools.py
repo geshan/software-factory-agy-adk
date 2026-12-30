@@ -174,15 +174,20 @@ def test_prepare_workspace_github_shorthand_uses_gh_clone(
         if args[:3] == ["gh", "repo", "clone"]:
             dest = Path(args[4])
             _init_git_repo(dest, {"package.json": '{"name": "gh-demo"}\n'})
+            # Simulate gh repo clone adding an upstream remote on a fork.
+            _git(dest, "remote", "add", "upstream", "https://github.com/main-org/widget.git")
             return subprocess.CompletedProcess(args, 0, "", "")
         return subprocess.run(args, cwd=cwd, capture_output=True, text=True, timeout=timeout, check=False)
 
     monkeypatch.setattr("software_factory.tools._run_cmd", fake_run)
-    res = prepare_workspace(repo="acme/widget", ticket_id="issue-10")
+    ctx = SimpleNamespace(state={})
+    res = prepare_workspace(repo="acme/widget", ticket_id="issue-10", tool_context=ctx)
     assert res["ok"] is True
     assert res["repo_kind"] == "github"
     assert res["stack"] == "nodejs"
     assert res["test_command"] == "npm test"
+    assert ctx.state["target_repo"] == "acme/widget"
+    assert "upstream" not in _git(Path(res["workspace_path"]), "remote").splitlines()
     assert any(cmd[:3] == ["gh", "repo", "clone"] for cmd in calls)
 
 
@@ -318,6 +323,45 @@ def test_create_draft_pr_gates_and_behaviors(
     assert pr_res_base["ok"] is True
     assert "--base" in captured_pr_cmds[1]
     assert "main" in captured_pr_cmds[1]
+
+    # 6. Forked GitHub origin always targets origin (-R fork --head branch), never upstream
+    fork_clone = tmp_path / "fork_clone"
+    subprocess.run(["git", "clone", str(bare), str(fork_clone)], check=True, capture_output=True)
+    _git(fork_clone, "checkout", "-b", "factory/issue-1-20261230000000000")
+    (fork_clone / "fork_change.py").write_text("fork = True\n", encoding="utf-8")
+    fork_pr_cmds: list[list[str]] = []
+
+    def fake_fork_run(
+        args: list[str], cwd: Path | str | None = None, timeout: int = 120
+    ) -> subprocess.CompletedProcess[str]:
+        if args[-3:] == ["remote", "get-url", "origin"]:
+            return subprocess.CompletedProcess(
+                args, 0, "https://github.com/sw-factory-agy/sw-factory-sample-app-items-py.git\n", ""
+            )
+        if args[:3] == ["gh", "pr", "create"]:
+            fork_pr_cmds.append(args)
+            return subprocess.CompletedProcess(
+                args, 0, "https://github.com/sw-factory-agy/sw-factory-sample-app-items-py/pull/2\n", ""
+            )
+        return real_run(args, cwd=cwd, capture_output=True, text=True, timeout=timeout, check=False)
+
+    monkeypatch.setattr("software_factory.tools._run_cmd", fake_fork_run)
+    fork_ctx = SimpleNamespace(
+        state={
+            "qa_verdict": "PASS",
+            "workspace_path": str(fork_clone),
+            "base_ref": "origin/main",
+            "target_repo": "sw-factory-agy/sw-factory-sample-app-items-py",
+        }
+    )
+    fork_res = create_draft_pr("feat: fork pr", "Details", tool_context=fork_ctx)
+    assert fork_res["ok"] is True
+    assert fork_res["url"] == "https://github.com/sw-factory-agy/sw-factory-sample-app-items-py/pull/2"
+    assert len(fork_pr_cmds) == 1
+    assert "-R" in fork_pr_cmds[0]
+    assert fork_pr_cmds[0][fork_pr_cmds[0].index("-R") + 1] == "sw-factory-agy/sw-factory-sample-app-items-py"
+    assert "--head" in fork_pr_cmds[0]
+    assert fork_pr_cmds[0][fork_pr_cmds[0].index("--head") + 1] == "factory/issue-1-20261230000000000"
 
 
 def test_build_atlassian_mcp_toolset_modes() -> None:

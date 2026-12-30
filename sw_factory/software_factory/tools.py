@@ -279,6 +279,9 @@ def _prepare_remote_repo(
             if git_clone.returncode != 0:
                 return {"ok": False, "error": f"git clone failed: {git_clone.stderr.strip()}"}
 
+    # Drop any upstream remote (e.g. added by `gh repo clone` on forks) so git/gh only target the requested repo.
+    _run_cmd(["git", "-C", str(repo_dir), "remote", "remove", "upstream"])
+
     base_ref = _resolve_remote_base_ref(repo_dir)
     checkout = _run_cmd(["git", "-C", str(repo_dir), "checkout", "-B", branch, base_ref])
     if checkout.returncode != 0:
@@ -363,6 +366,7 @@ def prepare_workspace(
         tool_context.state["ticket_id"] = resolved_ticket_id
         tool_context.state["ticket_source"] = resolved_source
         tool_context.state["repo_kind"] = repo_kind
+        tool_context.state["target_repo"] = _github_repo_from_target(clean_target)
         if resolved_source == "jira":
             tool_context.state["jira_issue_key"] = resolved_ticket_id.upper()
             tool_context.state["jira_site_url"] = jira_site_url.strip() or (config.jira_url or "")
@@ -560,6 +564,10 @@ def create_draft_pr(
         return {"ok": False, "error": f"git push failed: {push_res.stderr.strip()}"}
 
     pr_cmd = ["gh", "pr", "create", "--draft", "--title", title, "--body", body]
+    state_target_repo = str(tool_context.state.get("target_repo", "")).strip() if tool_context is not None else ""
+    pr_repo = state_target_repo or _github_repo_from_target(remote_res.stdout)
+    if pr_repo:
+        pr_cmd.extend(["-R", pr_repo, "--head", branch])
     if base.strip():
         pr_cmd.extend(["--base", base.strip()])
 
