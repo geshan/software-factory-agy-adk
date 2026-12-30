@@ -322,6 +322,7 @@ def test_create_draft_pr_gates_and_behaviors(
 
 def test_build_atlassian_mcp_toolset_modes() -> None:
     assert build_atlassian_mcp_toolset(FactoryConfig()) is None
+    assert build_atlassian_mcp_toolset(FactoryConfig(atlassian_mcp_url="https://mcp.atlassian.com/v2/mcp")) is None
     assert (
         build_atlassian_mcp_toolset(
             FactoryConfig(

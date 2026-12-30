@@ -86,8 +86,8 @@ class FactoryConfig:
     atlassian_mcp_token: str | None = None
 
     def jira_mcp_mode(self) -> Literal["http", "none"]:
-        """Return active Atlassian remote MCP transport mode."""
-        if self.atlassian_mcp_url:
+        """Return active Atlassian remote MCP transport mode (requires URL and auth credentials)."""
+        if self.atlassian_mcp_url and self.atlassian_auth_headers():
             return "http"
         return "none"
 

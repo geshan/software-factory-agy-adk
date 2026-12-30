@@ -323,6 +323,13 @@ uv run factory run \
 
 (You can also pass a full issue URL directly without `--repo`: `uv run factory run --issue https://github.com/<YOUR_GITHUB_USERNAME>/sw-factory-sample-app-items-py/issues/1`.)
 
+The run looks like the below:
+
+image
+
+It takes 3-4 minutes for the whole task to be done and the draft PR to be opened.
+
+
 #### Run via ADK Web UI (`adk web`)
 
 1. Start the ADK Web server in Cloud Shell:

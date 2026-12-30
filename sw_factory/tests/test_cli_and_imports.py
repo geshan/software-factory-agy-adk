@@ -141,11 +141,24 @@ def test_cli_run_jira_issue_validation_and_delegation(
         cli.main(["run", "--jira-issue", "https://acme.atlassian.net/browse/PROJ-42", "--repo", "acme/app"])
     assert exc_no_mcp.value.code == 2
 
-    # With Atlassian MCP configured, rejects unparseable Jira input without --ticket-id.
+    # Fails cleanly if Atlassian MCP URL is set without auth credentials.
     monkeypatch.setattr(
         cli,
         "load_config",
-        lambda: FactoryConfig(atlassian_mcp_url="https://mcp.example.com/atlassian"),
+        lambda: FactoryConfig(atlassian_mcp_url="https://mcp.atlassian.com/v2/mcp"),
+    )
+    with pytest.raises(SystemExit) as exc_no_auth:
+        cli.main(["run", "--jira-issue", "https://acme.atlassian.net/browse/PROJ-42", "--repo", "acme/app"])
+    assert exc_no_auth.value.code == 2
+
+    # With Atlassian MCP URL + auth configured, rejects unparseable Jira input without --ticket-id.
+    monkeypatch.setattr(
+        cli,
+        "load_config",
+        lambda: FactoryConfig(
+            atlassian_mcp_url="https://mcp.atlassian.com/v2/mcp",
+            atlassian_mcp_token="svc-token",
+        ),
     )
     with pytest.raises(SystemExit) as exc_bad_url:
         cli.main(["run", "--jira-issue", "https://acme.atlassian.net/projects", "--repo", "acme/app"])

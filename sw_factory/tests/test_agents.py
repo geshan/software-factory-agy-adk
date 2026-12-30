@@ -444,7 +444,12 @@ def test_build_root_agent_structure_and_optional_mcp() -> None:
     assert qa_loop.max_iterations == 3
     assert [a.name for a in qa_loop.sub_agents] == ["software_engineer", "qa_engineer"]
 
-    mcp_root = build_root_agent(FactoryConfig(atlassian_mcp_url="https://mcp.example.com/sse"))
+    url_only_root = build_root_agent(FactoryConfig(atlassian_mcp_url="https://mcp.atlassian.com/v2/mcp"))
+    assert not any(isinstance(t, McpToolset) for t in url_only_root.tools)
+
+    mcp_root = build_root_agent(
+        FactoryConfig(atlassian_mcp_url="https://mcp.atlassian.com/v2/mcp", atlassian_mcp_token="svc-tok")
+    )
     assert any(isinstance(t, McpToolset) for t in mcp_root.tools)
 
 
@@ -674,7 +679,7 @@ async def test_publish_draft_pr_callback_gates_on_qa_verdict_and_updates_ticket(
     # Jira ticket PASS -> resolves pipeline's SoftwareEngineerAgent and updates Jira via MCP
     jira_calls: list[dict[str, Any]] = []
     root = build_root_agent(
-        FactoryConfig(atlassian_mcp_url="https://mcp.example.com/atlassian"),
+        FactoryConfig(atlassian_mcp_url="https://mcp.atlassian.com/v2/mcp", atlassian_mcp_token="svc-tok"),
         swe_agent_factory=lambda cfg: _FakeAntigravityAgent(
             cfg, "Moved PROJ-42 to In Progress and commented PR link.", jira_calls
         ),

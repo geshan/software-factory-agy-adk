@@ -115,7 +115,14 @@ def test_sanitize_slug_rejects_unsafe_inputs(bad: str) -> None:
             },
             "none",
         ),
-        ({"ATLASSIAN_MCP_URL": "https://mcp.atlassian.com/v2/mcp"}, "http"),
+        ({"ATLASSIAN_MCP_URL": "https://mcp.atlassian.com/v2/mcp"}, "none"),
+        (
+            {
+                "ATLASSIAN_MCP_URL": "https://mcp.atlassian.com/v2/mcp",
+                "JIRA_USERNAME": "u@example.com",
+            },
+            "none",
+        ),
         (
             {
                 "ATLASSIAN_MCP_URL": "https://mcp.atlassian.com/v2/mcp",
