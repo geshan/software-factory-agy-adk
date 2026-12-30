@@ -339,7 +339,10 @@ def prepare_workspace(
     stack_info = detect_stack(workspace_path)
     repo_summary = summarize_repo(workspace_path)
 
-    pending_gh = bool(tool_context.state.pop("_github_issue_pending", False)) if tool_context is not None else False
+    pending_gh = False
+    if tool_context is not None:
+        pending_gh = bool(tool_context.state.get("_github_issue_pending", False))
+        tool_context.state["_github_issue_pending"] = False
     explicit_source = ticket_source.strip().lower()
     if explicit_source == "jira":
         resolved_source = "jira"

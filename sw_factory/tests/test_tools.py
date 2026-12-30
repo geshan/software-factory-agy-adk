@@ -7,6 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from google.adk.sessions.state import State
 from google.adk.tools.mcp_tool import (
     McpToolset,
     StreamableHTTPConnectionParams,
@@ -423,14 +424,17 @@ def test_prepare_workspace_tracks_ticket_source_without_stale_bleed(
     subprocess.run(["git", "clone", "--bare", str(seed), str(bare)], check=True, capture_output=True)
     monkeypatch.setenv("FACTORY_WORKSPACES_DIR", str(tmp_path / "ws"))
 
-    # Turn 1: GitHub issue fetched, then workspace prepared
+    # Turn 1: GitHub issue fetched, then workspace prepared (using real ADK State, which has no .pop())
     ctx = SimpleNamespace(
-        state={
-            "ticket_source": "github",
-            "github_issue_ref": "https://github.com/acme/app/issues/1",
-            "github_issue_repo": "acme/app",
-            "_github_issue_pending": True,
-        }
+        state=State(
+            value={
+                "ticket_source": "github",
+                "github_issue_ref": "https://github.com/acme/app/issues/1",
+                "github_issue_repo": "acme/app",
+                "_github_issue_pending": True,
+            },
+            delta={},
+        )
     )
     res1 = prepare_workspace(repo=f"file://{bare}", ticket_id="issue-1", tool_context=ctx)
     assert res1["ok"] is True
