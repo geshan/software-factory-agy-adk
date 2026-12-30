@@ -77,6 +77,8 @@ Open **Google Cloud Shell** in your browser by clicking the Cloud shell icon on 
 
 ![Google Cloud Shell icon](images/gcp-cloud-shell-icon.jpg)
 
+You will need to `Authorize` it by clicking `Authorize` in the pop up window asking for permission.
+
 ### Check all needed CLIs are working
 
 Run the following command to verify `git`, GitHub ClI `gh`, `python` and `uv` are working on Google Cloud Shell:
@@ -148,7 +150,7 @@ Fork and clone the software factory repository to your GitHub account in one ste
 gh repo fork geshan/software-factory-agy-adk --default-branch-only=true --clone=true
 ```
 
-After the fork is done make note of the repo URI which will be `YOUR_USERNAME/software-factory-agy-adk`.
+After the fork is done make note of the repo URI which will be `<YOUR_GITHUB_USERNAME>/software-factory-agy-adk`.
 
 ### Sync Dependencies
 
@@ -159,7 +161,11 @@ cd software-factory-agy-adk
 uv sync
 ```
 
-`uv sync` installs `google-adk`, `google-antigravity`, `pydantic`, `python-dotenv`, and `pytest` and related dependencies into a project-local `.venv/`.
+`uv sync` installs `google-adk`, `google-antigravity`, `pydantic`, `python-dotenv`, and `pytest` and related dependencies into a project-local `.venv/`. It looks like the below:
+
+![uv sync](images/gcp-cloud-shell-uv-sync-done.jpg)
+
+Next configure the environment variables required by the factory using `.env.example` file.
 
 ### Configure `.env`
 
@@ -272,17 +278,34 @@ In this walkthrough, you will add a real feature to the standalone Python FastAP
 
 ### Fork the sample repo and create a GitHub issue
 
-Fork `geshan/sw-factory-sample-app-items-py` to your GitHub account (or via `gh repo fork geshan/sw-factory-sample-app-items-py --clone=false`), then create an issue on your fork:
+Fork `geshan/sw-factory-sample-app-items-py` sample Python [repo](https://github.com/geshan/sw-factory-sample-app-items-py) to your GitHub account with `gh repo fork geshan/sw-factory-sample-app-items-py --clone=false`. 
+
+It will output:
+
+```
+✓ Created fork <YOUR_GITHUB_USERNAME>/sw-factory-sample-app-items-py
+```
+
+Make note of the <YOUR_GITHUB_USERNAME>/sw-factory-sample-app-items-py repo URI.
+
+In the forked repository, go to the settings page and enable `Issues` under `Features` by clicking the checkbox:
+
+![Enable issues on forked repo](images/enable-issues-on-forked-repo.jpg)
+
+Then create an issue on your fork by executing the following in the Cloud Shell:
 
 ```bash
 gh issue create \
   --repo <YOUR_GITHUB_USERNAME>/sw-factory-sample-app-items-py \
   --title "Add search item by title" \
   --body "It should add the following feature with tests:
-
-* Search for items by title with a partial match; for example, if the title is 'Recommended reading', it should show up when searched for `reco` or `read`
+* Search for items by title with a partial match; for example, if the title is 'Recommended reading', it should show up when searched for 'reco' or 'read'
 * Add tests for the item search by title"
 ```
+
+The issue will be created:
+
+![Issue created on the forked repo](images/issue-created-on-forked-repo.jpg)
 
 Note the issue number printed by `gh issue create` (for example, `#1`).
 
