@@ -28,3 +28,7 @@ packages = ["sw_factory/software_factory"]
 [tool.pytest.ini_options]
 testpaths = ["sw_factory/tests"]
 pythonpath = [".", "sw_factory"]
+# shortcut: ADK 2.17.1 deprecates SequentialAgent/LoopAgent while Workflow cannot yet be used as an LlmAgent sub-agent; migrate to Workflow once ADK supports it
+filterwarnings = [
+    "ignore:(LoopAgent|SequentialAgent) is deprecated in favor of Workflow:DeprecationWarning",
+]

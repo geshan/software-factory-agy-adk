@@ -212,12 +212,18 @@ uv run factory check
 
 Confirm all tests in `sw_factory/tests/` pass and `uv run factory check` reports your config, tools, `gh` status, and `root_agent` wiring.
 
-## Project Structure & Architecture
+Your `uv run factory check` should show as follows:
+
+![Factory check result](images/factory-check-result.jpg)
+
+Next, you will understand about Software Factory Architecture and Design.
+
+## Project structure & architecture
 Duration: 0:04:00
 
 Review the repository structure and agent design before cloning the codebase so every file and runtime boundary makes sense as you run the lab. This is an important read.
 
-### Repository Layout
+### Repository layout
 
 ```text
 software-factory-agy-adk/
@@ -244,27 +250,27 @@ software-factory-agy-adk/
     └── repos/<repo-slug>/           # Cloned target GitHub Python or Node.js repositories
 ```
 
-### Orchestration Flow (`SequentialAgent` + `LoopAgent(max_iterations=3)`)
+### Orchestration flow (`SequentialAgent` + `LoopAgent(max_iterations=3)`)
 
 This PoC intentionally avoids the Agent2Agent (A2A) network protocol. Instead, ADK coordinates all four agents in-process:
 
 ![Software Factory Orchestration Flow (Google ADK + Antigravity SDK)](images/orchestration-flow.jpg)
 
-### Why QA Runs in a Fresh Read-Only Session
+### Why QA runs in a fresh read-only session
 
-The **QA Engineer** (`sw_factory/software_factory/agents/qa_engineer.py`) has two deliberate safeguards:
+The **QA engineer** (`sw_factory/software_factory/agents/qa_engineer.py`) has two deliberate safeguards:
 
-1. **Fresh Antigravity Session**: Every QA run instantiates a brand-new `google.antigravity.Agent` with no shared `conversation_id` from the Software Engineer. Sharing SWE's conversation history would bias QA into accepting SWE's assumptions ("grading its own homework").
-2. **SDK-Level Read-Only Policy**: QA configures `policy.deny("edit_file")` and `policy.deny("create_file")` on top of workspace containment. QA can read files, inspect `git diff`, and execute test commands (`uv run pytest` or `npm test`), while the SDK blocks it from editing application code or weakening tests to force a passing build.
+1. **Fresh Antigravity session**: Every QA run instantiates a brand-new `google.antigravity.Agent` with no shared `conversation_id` from the Software Engineer. Sharing SWE's conversation history would bias QA into accepting SWE's assumptions ("grading its own homework").
+2. **SDK-level read-only policy**: QA configures `policy.deny("edit_file")` and `policy.deny("create_file")` on top of workspace containment. QA can read files, inspect `git diff`, and execute test commands (`uv run pytest` or `npm test`), while the SDK blocks it from editing application code or weakening tests to force a passing build.
 
-> **PoC Security Note:** To keep Cloud Shell demos unattended, both local Antigravity agents pair `policy.allow_all()` with `policy.workspace_only([workspace])` (specific `policy.deny(...)` rules still take precedence). In production, replace `policy.allow_all()` with an explicit tool allowlist and enable command sandboxing (`RunCommandConfig(enable_sandbox=True)`).
+> **PoC security note:** To keep Cloud Shell demos unattended, both local Antigravity agents pair `policy.allow_all()` with `policy.workspace_only([workspace])` (specific `policy.deny(...)` rules still take precedence). In production, replace `policy.allow_all()` with an explicit tool allowlist and enable command sandboxing (`RunCommandConfig(enable_sandbox=True)`).
 
-## Walkthrough A: Python Sample Repo
+## Walkthrough A: Python sample repo
 Duration: 0:15:00
 
 In this walkthrough, you will add a real feature to the standalone Python FastAPI sample repository ([geshan/sw-factory-sample-app-items-py](https://github.com/geshan/sw-factory-sample-app-items-py)) starting from a GitHub Issue on your fork and ending with a Draft Pull Request.
 
-### Fork the Sample Repo and Create a GitHub Issue
+### Fork the sample repo and create a GitHub issue
 
 Fork `geshan/sw-factory-sample-app-items-py` to your GitHub account (or via `gh repo fork geshan/sw-factory-sample-app-items-py --clone=false`), then create an issue on your fork:
 
@@ -274,7 +280,7 @@ gh issue create \
   --title "Add search item by title" \
   --body "It should add the following feature with tests:
 
-* Search for items by title with a partial match; for example, if the title is \"Recommended reading\", it should show up when searched for `reco` or `read`
+* Search for items by title with a partial match; for example, if the title is 'Recommended reading', it should show up when searched for `reco` or `read`
 * Add tests for the item search by title"
 ```
 
@@ -282,7 +288,7 @@ Note the issue number printed by `gh issue create` (for example, `#1`).
 
 ### Run the Factory
 
-You can run Walkthrough A using either the `factory` CLI or the ADK Web UI.
+You can run walkthrough A using either the `factory` CLI or the ADK Web UI.
 
 #### Run via `factory` CLI
 
@@ -307,7 +313,7 @@ uv run factory run \
    Implement GitHub issue #1 on <YOUR_GITHUB_USERNAME>/sw-factory-sample-app-items-py and open a Draft PR if QA passes.
    ```
 
-(For an interactive terminal chat without the web UI, you can also run `uv run adk run sw_factory/software_factory`.)
+For an interactive terminal chat without the web UI, you can also run `uv run adk run sw_factory/software_factory`.
 
 ### Watch the Team Lead -> SWE -> QA Loop
 
@@ -318,11 +324,11 @@ As the pipeline executes, observe the sequence of events:
 3. **Software Engineer (`google.antigravity.Agent`)**: Scoped by `policy.workspace_only` to the cloned repository, edits `items/service.py`, `items/main.py`, and `tests/test_app.py`, then runs `uv run pytest`.
 4. **QA Engineer (fresh read-only `google.antigravity.Agent`)**: Reads the diff via `get_git_diff`, checks spec adherence and test thoroughness, and runs `uv run pytest`.
    - If QA returns `VERDICT: FAIL`, the `LoopAgent` passes `qa_feedback` back to SWE for up to 2 remediation attempts (`max_iterations=3`).
-   - If QA returns `VERDICT: PASS`, QA emits `escalate=True` to exit the loop early, and `factory_pipeline`'s `after_agent_callback` commits, pushes `factory/issue-1-<YYYYMMDDHHMMSSmmm>`, and opens the Draft PR.
+   - If QA returns `VERDICT: PASS`, QA emits `escalate=True` to exit the loop early, and `factory_pipeline`'s `after_agent_callback` commits, pushes `factory/issue-1-<YYYYMMDDHHMMSSmmm>`, and opens the draft PR.
 
-### Inspect the Resulting Draft PR and Cloned Repo
+### Inspect the resulting draft PR and cloned repo
 
-List and inspect the Draft PR created on your fork:
+List and inspect the draft PR created on your fork:
 
 ```bash
 gh pr list --repo <YOUR_GITHUB_USERNAME>/sw-factory-sample-app-items-py
@@ -335,14 +341,14 @@ Inspect the cloned repository locally:
 git -C .factory_workspaces/repos/<YOUR_GITHUB_USERNAME>-sw-factory-sample-app-items-py status
 ```
 
-If QA fails after all 3 loop iterations, no Draft PR is opened and the factory prints the final QA findings so you can review what failed.
+If QA fails after all 3 loop iterations, no draft PR is opened and the factory prints the final QA findings so you can review what failed.
 
-## Walkthrough B: Node.js GitHub Repo
+## Walkthrough B: Node.js GitHub repo
 Duration: 0:10:00
 
 The same factory works against any Python or Node.js GitHub repository cloned into `.factory_workspaces/repos/<repo-slug>/`.
 
-### How Automatic Stack Detection Works
+### How automatic stack detection works
 
 In `sw_factory/software_factory/tools.py`, `detect_stack(workspace_path)` inspects the cloned repository root:
 
