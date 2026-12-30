@@ -141,6 +141,14 @@ It should show that you are logged in as follows:
 
 ![GitHub CLI auth status](images/gcp-cloud-shell-gh-login-and-auth-status.jpg)
 
+Set the Git protocol in GitHub CLI to SSH, this will make sure `gh` will not ask your password in future commands:
+
+```bash
+gh config set git_protocol ssh
+gh auth setup-git
+```
+
+You can fort the repo, next.
 
 ### Fork and clone the factory
 
@@ -325,25 +333,9 @@ uv run factory run \
 
 The run looks like the below:
 
-image
+![Run factory](images/run-factory.jpg)
 
-It takes 3-4 minutes for the whole task to be done and the draft PR to be opened.
-
-
-#### Run via ADK Web UI (`adk web`)
-
-1. Start the ADK Web server in Cloud Shell:
-   ```bash
-   uv run adk web sw_factory --host 0.0.0.0 --port 8000
-   ```
-2. Click **Web Preview** in Cloud Shell and select **Preview on port 8000**.
-3. Select `software_factory` from the agent dropdown.
-4. Send a prompt such as:
-   ```text
-   Implement GitHub issue #1 on <YOUR_GITHUB_USERNAME>/sw-factory-sample-app-items-py and open a Draft PR if QA passes.
-   ```
-
-For an interactive terminal chat without the web UI, you can also run `uv run adk run sw_factory/software_factory`.
+It takes 3-5 minutes for the whole task to be done and the draft PR to be opened. So have patience. 
 
 ### Watch the Team Lead -> SWE -> QA Loop
 
@@ -356,9 +348,13 @@ As the pipeline executes, observe the sequence of events:
    - If QA returns `VERDICT: FAIL`, the `LoopAgent` passes `qa_feedback` back to SWE for up to 2 remediation attempts (`max_iterations=3`).
    - If QA returns `VERDICT: PASS`, QA emits `escalate=True` to exit the loop early, and `factory_pipeline`'s `after_agent_callback` commits, pushes `factory/issue-1-<YYYYMMDDHHMMSSmmm>`, and opens the draft PR.
 
-### Inspect the resulting draft PR and cloned repo
+### Check the Draft PR
 
-List and inspect the draft PR created on your fork:
+The easiest way to see the draft PR is to go to the Pull Requests page of the (forked) repo:
+
+![Draft PR on the forked repo](images/draft-pr.jpg)
+
+Or you can run gh commands if you want to see them in the CLI:
 
 ```bash
 gh pr list --repo <YOUR_GITHUB_USERNAME>/sw-factory-sample-app-items-py
@@ -372,6 +368,26 @@ git -C .factory_workspaces/repos/<YOUR_GITHUB_USERNAME>-sw-factory-sample-app-it
 ```
 
 If QA fails after all 3 loop iterations, no draft PR is opened and the factory prints the final QA findings so you can review what failed.
+
+#### Run via ADK Web UI (`adk web`) - optional
+
+1. Start the ADK Web server in Cloud Shell:
+   ```bash
+  uv run adk web sw_factory --host 0.0.0.0 --port 8080 --allow_origins 'regex:https://.*\.cloudshell\.dev'
+   ```
+2. Click **Web Preview** in Cloud Shell and select **Preview on port 8000**.
+3. Select `software_factory` from the agent dropdown.
+4. Send a prompt such as:
+   ```text
+   Implement GitHub issue #1 on <YOUR_GITHUB_USERNAME>/sw-factory-sample-app-items-py and open a Draft PR if QA passes.
+   ```
+It will look as below:
+
+![ADK Web UI](images/adk-web-ui.jpg)
+
+For an interactive terminal chat without the web UI, you can also run `uv run adk run sw_factory/software_factory`.
+
+If we have time, you can try a Node.js repository too.
 
 ## Walkthrough B: Node.js GitHub repo
 Duration: 0:10:00
