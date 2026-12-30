@@ -81,7 +81,7 @@ You will need to `Authorize` it by clicking `Authorize` in the pop up window ask
 
 ### Check all needed CLIs are working
 
-Run the following command to verify `git`, GitHub ClI `gh`, `python` and `uv` are working on Google Cloud Shell:
+Run the following command to verify `git`, GitHub CLI `gh`, `python`, and `uv` are working on Google Cloud Shell:
 
 ```bash
 echo "----"
@@ -95,7 +95,7 @@ It will give the following output:
 
 ![gcloud, gh, python, uv CLI versions](images/gcp-cloud-shell-cli-versions.jpg)
 
-Gcloud CLI (`gcloud`)is also set up on Google Cloud Console. You can run `gcloud --version` to see the version.
+Gcloud CLI (`gcloud`) is also set up on Google Cloud Console. You can run `gcloud --version` to see the version.
 
 ### Create a projects directory
 
@@ -125,7 +125,7 @@ Also select `read:org` access as seen below:
 
 Then scroll down and click `Generate token` button. A token will be generated starting with `ghp_`, copy it and save it in a safe place. You will need the token in the next step.
 
-Copy the generated token and paste it with.
+Copy the generated token and paste it with:
 
 ```bash
 echo "ghp_<your-long-token-here>" | gh auth login --with-token
@@ -141,14 +141,14 @@ It should show that you are logged in as follows:
 
 ![GitHub CLI auth status](images/gcp-cloud-shell-gh-login-and-auth-status.jpg)
 
-Set the Git protocol in GitHub CLI to SSH, this will make sure `gh` will not ask your password in future commands:
+Set the Git protocol in GitHub CLI to HTTPS and wire `gh` as Git's credential helper so `git push` reuses your token without prompting for a username or password:
 
 ```bash
-gh config set git_protocol ssh
+gh config set git_protocol https
 gh auth setup-git
 ```
 
-You can fort the repo, next.
+You can fork the repo next.
 
 ### Fork and clone the factory
 
@@ -235,7 +235,7 @@ Next, you will understand about Software Factory Architecture and Design.
 ## Project structure & architecture
 Duration: 0:04:00
 
-Review the repository structure and agent design before cloning the codebase so every file and runtime boundary makes sense as you run the lab. This is an important read.
+Review the repository structure and agent design so every file and runtime boundary makes sense before you run the factory. This is an important read.
 
 ### Repository layout
 
@@ -250,9 +250,9 @@ software-factory-agy-adk/
 │   └── images/                      # Workshop screenshots and diagrams
 ├── sw_factory/                      # Software Factory codebase and test suite
 │   ├── software_factory/            # Four-agent hybrid implementation (strictly 1 agent per file)
-│   │   ├── __init__.py              # Exports `agent` and `root_agent` for `adk web sw_factory` / `adk run`
+│   │   ├── __init__.py              # Exports `app`, `agent`, and `root_agent` for `adk web sw_factory` / `adk run`
 │   │   ├── config.py                # FactoryConfig, .env loading, safe slug helpers
-│   │   ├── tools.py                 # Stack detection, GitHub repo cloning, diffing, and gh CLI
+│   │   ├── tools.py                 # Stack detection, GitHub repo cloning, diffing, Draft PR & issue comments
 │   │   ├── cli.py                   # `factory` CLI (`check` and `run` subcommands)
 │   │   ├── agent.py                 # Agent 1: Root ADK LlmAgent + SequentialAgent + LoopAgent(3)
 │   │   └── agents/
@@ -335,18 +335,24 @@ The run looks like the below:
 
 ![Run factory](images/run-factory.jpg)
 
-It takes 3-5 minutes for the whole task to be done and the draft PR to be opened. So have patience. 
+It takes 3-5 minutes for the whole task to be done and the draft PR to be opened. So have patience.
+
+It will look as follows when the task is done:
+
+![Factory ran and opened a draft PR](images/factory-completed-draft-pr.jpg)
+
+The steps it took to get to the draft PR.
 
 ### Watch the Team Lead -> SWE -> QA Loop
 
 As the pipeline executes, observe the sequence of events:
 
-1. **Workspace preparation**: `prepare_workspace` clones `<YOUR_GITHUB_USERNAME>/sw-factory-sample-app-items-py` into `.factory_workspaces/repos/<user>-sw-factory-sample-app-items-py/`, checks out branch `factory/issue-1-<YYYYMMDDHHMMSSmmm>`, and detects `stack="python"` with `test_command="uv run pytest"`.
+1. **Workspace preparation**: `prepare_workspace` clones `<YOUR_GITHUB_USERNAME>/sw-factory-sample-app-items-py` into `.factory_workspaces/repos/<user>-sw-factory-sample-app-items-py/`, strips any `upstream` remote so PRs always target your fork, checks out branch `factory/issue-1-<YYYYMMDDHHMMSSmmm>`, and detects `stack="python"` with `test_command="uv run pytest"`.
 2. **Team Lead (`ManagedAgent`)**: Produces a structured technical specification and acceptance criteria saved to `tech_spec`.
-3. **Software Engineer (`google.antigravity.Agent`)**: Scoped by `policy.workspace_only` to the cloned repository, edits `items/service.py`, `items/main.py`, and `tests/test_app.py`, then runs `uv run pytest`.
-4. **QA Engineer (fresh read-only `google.antigravity.Agent`)**: Reads the diff via `get_git_diff`, checks spec adherence and test thoroughness, and runs `uv run pytest`.
+3. **Software Engineer (`google.antigravity.Agent`)**: Scoped by `policy.workspace_only` to the cloned repository, edits `items/service.py`, `items/main.py`, and `tests/test_app.py`, runs `uv run pytest`, and updates existing docs (such as `README.md`) once tests pass.
+4. **QA Engineer (fresh read-only `google.antigravit.Agent`)**: Reads the diff via `get_git_diff`, checks spec adherence and test thoroughness, and runs `uv run pytest`.
    - If QA returns `VERDICT: FAIL`, the `LoopAgent` passes `qa_feedback` back to SWE for up to 2 remediation attempts (`max_iterations=3`).
-   - If QA returns `VERDICT: PASS`, QA emits `escalate=True` to exit the loop early, and `factory_pipeline`'s `after_agent_callback` commits, pushes `factory/issue-1-<YYYYMMDDHHMMSSmmm>`, and opens the draft PR.
+   - If QA returns `VERDICT: PASS`, QA emits `escalate=True` to exit the loop early, `factory_pipeline`'s `after_agent_callback` commits, pushes `factory/issue-1-<YYYYMMDDHHMMSSmmm>`, and opens the Draft PR on your target repo/fork, and `SoftwareEngineerAgent` posts the Draft PR link as a comment on the GitHub issue.
 
 ### Check the Draft PR
 
@@ -369,13 +375,21 @@ git -C .factory_workspaces/repos/<YOUR_GITHUB_USERNAME>-sw-factory-sample-app-it
 
 If QA fails after all 3 loop iterations, no draft PR is opened and the factory prints the final QA findings so you can review what failed.
 
+Let's test how the new search by title feature works by running the items todo app with:
+
+```bash
+uv run uvicorn items.main:app --reload --port 8080
+```
+
+And test it out.
+
 #### Run via ADK Web UI (`adk web`) - optional
 
 1. Start the ADK Web server in Cloud Shell:
    ```bash
-  uv run adk web sw_factory --host 0.0.0.0 --port 8080 --allow_origins 'regex:https://.*\.cloudshell\.dev'
+   uv run adk web sw_factory --host 0.0.0.0 --port 8080 --allow_origins 'regex:https://.*\.cloudshell\.dev'
    ```
-2. Click **Web Preview** in Cloud Shell and select **Preview on port 8000**.
+2. Click **Web Preview** in Cloud Shell and select **Preview on port 8080**.
 3. Select `software_factory` from the agent dropdown.
 4. Send a prompt such as:
    ```text
@@ -390,7 +404,7 @@ For an interactive terminal chat without the web UI, you can also run `uv run ad
 If we have time, you can try a Node.js repository too.
 
 ## Walkthrough B: Node.js GitHub repo
-Duration: 0:10:00
+Duration: 0:06:00
 
 The same factory works against any Python or Node.js GitHub repository cloned into `.factory_workspaces/repos/<repo-slug>/`.
 
@@ -411,15 +425,19 @@ First confirm Node.js and `npm` are available in Cloud Shell:
 node --version && npm --version
 ```
 
-Create or pick a GitHub Issue on a Node.js repository you own (with a `package.json` `"test"` script), then run:
+Let's pick a 6 year old repo that shows how Node.js and Postgres works together. It is a  repo with quotes about software engineering. And of course, quotes have authors. 
+
+The issue is to add search by author name, whic h is [issue no 44](https://github.com/geshan/nodejs-posgresql/issues/44). To get this done you can run:
 
 ```bash
 uv run factory run \
-  --repo <YOUR_GITHUB_USERNAME>/<node-repo> \
-  --issue <ISSUE_NUMBER>
+  --repo geshan/nodejs-posgresql \
+  --issue 44
 ```
 
 `prepare_workspace` clones into `.factory_workspaces/repos/<repo-slug>/`, `detect_stack` sets `stack="nodejs"` and `test_command="npm test"`, and the SWE/QA agents implement and verify the change using `npm test` before opening a Draft PR.
+
+It will not open a PR as you will not have access to open a PR on that repo. You can fork the repo and open PR if you wish.
 
 ## Troubleshooting
 Duration: 0:04:00
@@ -432,8 +450,10 @@ Duration: 0:04:00
   On Vertex AI (`global`), use `MANAGED_AGENT_ID=antigravity-preview-05-2026` (the `09-2026` ID targets the Gemini Developer API, not Vertex AI) and keep `environment={"type": "remote"}` on `ManagedAgent`. The first Team Lead turn can take 60 to 90 seconds while Google provisions the remote container.
 - **Antigravity SDK `Invalid rule trigger: CORTEX_MEMORY_TRIGGER_UNSPECIFIED`**:
   This non-fatal `localharness` stderr warning appears if a Markdown rule file in `~/.gemini/config/rules/` is missing YAML frontmatter. Add `trigger: model_decision` (or `trigger: always_on`) frontmatter to that rule file to silence it.
-- **`gh` CLI errors when reading issues or creating Draft PRs**:
-  Run `gh auth status` to verify your token has `repo` scope and that `--repo owner/repo` matches a repository you can push branches to.
+- **`gh` CLI or `git push` authentication errors (`No anonymous write access`)**:
+  Run `gh auth status` to verify your token has `repo` scope, then run `gh config set git_protocol https && gh auth setup-git` so `git push` reuses your `gh` token over HTTPS without prompting for a password.
+- **`adk web` returns `403 Forbidden` on `/dev-ui/*.js` in Cloud Shell Web Preview**:
+  Make sure you start `adk web` with both `--host 0.0.0.0` and `--allow_origins 'regex:https://.*\.cloudshell\.dev'` so ADK's origin check allows Cloud Shell's HTTPS preview domain.
 - **Node.js repo fails `npm test` due to missing `node_modules`**:
   Install dependencies once inside the cloned workspace (`npm --prefix .factory_workspaces/repos/<repo-slug> ci`) and re-run the factory.
 - **QA fails all 3 iterations (`qa_verdict == "FAIL"`)**:
@@ -447,7 +467,7 @@ This is a basic (bare bones) implementation of a software factory. You can exten
 For example, a Jira MCP is already configured that you can use. You can also productionize the software factory by adding more features, such as:
 
 1. Add more agents as per need
-2. Set it up as a ADK agent on GCP over [Agent Runtime](https://adk.dev/deploy/agent-runtime/)
+2. Set it up as an ADK agent on GCP over [Agent Runtime](https://adk.dev/deploy/agent-runtime/)
 3. Productionize the code execution and updates by leveraging [Code execution](https://adk.dev/integrations/code-exec-agent-runtime/) for secure and sandboxed execution.
 
 
