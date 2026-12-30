@@ -264,11 +264,17 @@ software-factory-agy-adk/
     └── repos/<repo-slug>/           # Cloned target GitHub Python or Node.js repositories
 ```
 
-### Orchestration flow (`SequentialAgent` + `LoopAgent(max_iterations=3)`)
+### Orchestration flow
 
-This PoC intentionally avoids the Agent2Agent (A2A) network protocol. Instead, ADK coordinates all four agents in-process:
+ADK coordinates all four agents in-process with `SequentialAgent` and `LoopAgent(max_iterations=3)`:
 
 ![Software Factory Orchestration Flow (Google ADK + Antigravity SDK)](images/orchestration-flow.jpg)
+
+- **Coordinator (`agent.py`)**: Fetches the GitHub issue with `gh`, clones the target repo into `.factory_workspaces/repos/` on a new `factory/issue-<num>-<timestamp>` branch, detects the stack (Python or Node.js), and transfers to `factory_pipeline`.
+- **Team Lead (`team_lead.py`)**: Runs as an ADK `ManagedAgent` on Vertex AI to write a technical specification and acceptance criteria into session state (`tech_spec`).
+- **Software Engineer (`software_engineer.py`)**: Runs a local Google Antigravity SDK agent scoped to the workspace to implement the code and tests, run `uv run pytest` or `npm test`, and update docs once tests pass.
+- **QA Engineer (`qa_engineer.py`)**: Runs in a fresh, read-only Antigravity SDK session to inspect `git diff`, verify spec coverage, and run the test suite; on `VERDICT: FAIL`, `LoopAgent` sends feedback back to the Software Engineer (up to 3 total attempts).
+- **Delivery gate (`after_agent_callback`)**: On `VERDICT: PASS`, commits and pushes the branch, opens a Draft PR on the target repo/fork, and comments the PR link on the GitHub issue; if QA fails all 3 attempts, no PR is opened and the QA report is escalated to you.
 
 ### Why QA runs in a fresh read-only session
 
@@ -480,4 +486,11 @@ Remove cloned target repositories when finished:
 rm -rf .factory_workspaces/*
 ```
 
-Delete the GCP project if you want.
+You can delete the GCP project if you want by running:
+
+```
+gcloud projects delete software-factory-agy-adk
+```
+
+This will delete the whole GCP project.
+
