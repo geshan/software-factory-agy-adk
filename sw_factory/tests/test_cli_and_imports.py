@@ -59,6 +59,7 @@ def test_cli_help_and_check_subcommands() -> None:
     assert help_res.returncode == 0, help_res.stderr
     assert "Software Factory CLI" in help_res.stdout
     assert "check" in help_res.stdout
+    assert "warmup" in help_res.stdout
     assert "run" in help_res.stdout
 
     check_res = subprocess.run(
@@ -71,7 +72,24 @@ def test_cli_help_and_check_subcommands() -> None:
     assert check_res.returncode == 0, check_res.stderr
     assert "Software Factory Offline Check" in check_res.stdout
     assert "software_factory_coordinator" in check_res.stdout
+    assert "managed_agent_env:" in check_res.stdout
     assert "github_repo:" in check_res.stdout
+
+
+def test_cli_warmup_subcommand(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    monkeypatch.setattr(cli, "load_config", lambda: FactoryConfig(project="demo-proj", workspaces_dir=tmp_path))
+
+    async def fake_warmup(cfg: FactoryConfig) -> str:
+        return "env_warm_999"
+
+    monkeypatch.setattr(cli, "warmup_team_lead_environment", fake_warmup)
+    rc = cli.main(["warmup"])
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "env_warm_999" in out
+    assert "managed_agent_env.json" in out
 
 
 def test_cli_run_requires_issue_and_repo_and_delegates(

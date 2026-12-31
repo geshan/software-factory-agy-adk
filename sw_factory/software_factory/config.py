@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import base64
+import json
 import os
 import re
+import time
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -16,6 +18,8 @@ DEFAULT_LOCATION = "global"
 DEFAULT_MODEL = "gemini-4-hydrogen"
 DEFAULT_MANAGED_AGENT_ID = "antigravity-preview-05-2026"
 DEFAULT_WORKSPACES_DIR = ".factory_workspaces"
+WARM_ENV_FILENAME = "managed_agent_env.json"
+WARM_ENV_TTL_SECONDS = 20 * 60
 
 _SLUG_UNSAFE_RE = re.compile(r"[^a-z0-9._-]+")
 _MULTI_DASH_RE = re.compile(r"-{2,}")
@@ -77,6 +81,7 @@ class FactoryConfig:
     factory_model: str = DEFAULT_MODEL
     antigravity_model: str = DEFAULT_MODEL
     managed_agent_id: str = DEFAULT_MANAGED_AGENT_ID
+    managed_agent_env_id: str | None = None
     workspaces_dir: Path = Path(DEFAULT_WORKSPACES_DIR)
     github_repo: str | None = None
     jira_url: str | None = None
@@ -125,6 +130,7 @@ def load_config(env_path: Path | None = None) -> FactoryConfig:
         factory_model=_env_str("FACTORY_MODEL", DEFAULT_MODEL) or DEFAULT_MODEL,
         antigravity_model=_env_str("ANTIGRAVITY_MODEL", DEFAULT_MODEL) or DEFAULT_MODEL,
         managed_agent_id=_env_str("MANAGED_AGENT_ID", DEFAULT_MANAGED_AGENT_ID) or DEFAULT_MANAGED_AGENT_ID,
+        managed_agent_env_id=_env_str("MANAGED_AGENT_ENV_ID"),
         workspaces_dir=workspaces_path,
         github_repo=_env_str("GITHUB_REPO"),
         jira_url=_env_str("JIRA_URL"),
@@ -133,3 +139,68 @@ def load_config(env_path: Path | None = None) -> FactoryConfig:
         atlassian_mcp_url=_env_str("ATLASSIAN_MCP_URL"),
         atlassian_mcp_token=_env_str("ATLASSIAN_MCP_TOKEN"),
     )
+
+
+def warm_env_file_path(config: FactoryConfig) -> Path:
+    """Return path to the cached ManagedAgent environment metadata file."""
+    return config.workspaces_dir / WARM_ENV_FILENAME
+
+
+def save_warm_environment(
+    config: FactoryConfig,
+    environment_id: str,
+    *,
+    now: float | None = None,
+) -> Path:
+    """Persist a pre-warmed ManagedAgent environment_id for reuse across CLI runs."""
+    clean_id = environment_id.strip()
+    if not clean_id:
+        raise ValueError("environment_id must be non-empty")
+    path = warm_env_file_path(config)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "environment_id": clean_id,
+        "project": config.project or "",
+        "managed_agent_id": config.managed_agent_id,
+        "created_at": time.time() if now is None else now,
+    }
+    path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    return path
+
+
+def resolve_managed_agent_environment(
+    config: FactoryConfig,
+    *,
+    now: float | None = None,
+) -> str | dict[str, str]:
+    """Return explicit or fresh cached ManagedAgent environment_id, else {'type': 'remote'}."""
+    if config.managed_agent_env_id:
+        return config.managed_agent_env_id
+
+    path = warm_env_file_path(config)
+    if not path.is_file():
+        return {"type": "remote"}
+
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {"type": "remote"}
+
+    env_id = str(data.get("environment_id", "")).strip()
+    if not env_id:
+        return {"type": "remote"}
+    if data.get("project", "") != (config.project or ""):
+        return {"type": "remote"}
+    if data.get("managed_agent_id", "") != config.managed_agent_id:
+        return {"type": "remote"}
+
+    try:
+        created_at = float(data.get("created_at", 0))
+    except (TypeError, ValueError):
+        return {"type": "remote"}
+
+    current = time.time() if now is None else now
+    if current - created_at > WARM_ENV_TTL_SECONDS:
+        return {"type": "remote"}
+
+    return env_id

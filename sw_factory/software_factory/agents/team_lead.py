@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from typing import Any
+
 from google.adk.agents import ManagedAgent
 from google.adk.agents.callback_context import CallbackContext
 from google.adk.agents.readonly_context import ReadonlyContext
 
-from ..config import FactoryConfig
+from ..config import FactoryConfig, resolve_managed_agent_environment, save_warm_environment
 
 
 def _team_lead_instruction(ctx: ReadonlyContext) -> str:
@@ -61,13 +64,61 @@ def _capture_tech_spec(callback_context: CallbackContext) -> None:
     callback_context.state["tech_spec"] = latest_text
 
 
+async def warmup_team_lead_environment(
+    config: FactoryConfig,
+    *,
+    client_factory: Callable[..., Any] | None = None,
+) -> str:
+    """Pre-provision a remote ManagedAgent sandbox and cache its environment_id locally."""
+    if config.use_vertexai and not config.project:
+        raise ValueError("GOOGLE_CLOUD_PROJECT must be set before running warmup.")
+
+    if client_factory is None:
+        from google.genai import Client
+
+        client = Client(
+            vertexai=config.use_vertexai,
+            project=config.project,
+            location="global",
+        )
+    else:
+        client = client_factory(
+            vertexai=config.use_vertexai,
+            project=config.project,
+            location="global",
+        )
+
+    stream = await client.aio.interactions.create(
+        agent=config.managed_agent_id,
+        environment={"type": "remote"},
+        background=True,
+        stream=True,
+        input="Reply READY.",
+        system_instruction="Reply with READY only. Do not use any tools.",
+    )
+    env_id = ""
+    async for event in stream:
+        interaction = getattr(event, "interaction", None)
+        extracted = getattr(interaction, "environment_id", None) or getattr(event, "environment_id", None)
+        if isinstance(extracted, str) and extracted.strip():
+            env_id = extracted.strip()
+
+    if not env_id:
+        raise RuntimeError(
+            f"ManagedAgent {config.managed_agent_id!r} completed without returning an environment_id."
+        )
+
+    save_warm_environment(config, env_id)
+    return env_id
+
+
 def build_team_lead_agent(config: FactoryConfig) -> ManagedAgent:
     """Construct the Team Lead ADK ManagedAgent."""
     return ManagedAgent(
         name="team_lead",
         description="Authors a stack-aware technical specification from the ticket and repository context.",
         agent_id=config.managed_agent_id,
-        environment={"type": "remote"},
+        environment=resolve_managed_agent_environment(config),
         instruction=_team_lead_instruction,
         after_agent_callback=_capture_tech_spec,
     )
