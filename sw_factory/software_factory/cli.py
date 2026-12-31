@@ -8,6 +8,7 @@ import logging
 import re
 import shutil
 import sys
+import time
 from pathlib import Path
 from typing import Any, Sequence
 from urllib.parse import urlparse
@@ -17,7 +18,13 @@ from google.adk.runners import InMemoryRunner
 from google.genai.types import Content, Part
 
 from .agent import app, root_agent
-from .config import default_ticket_id, load_config
+from .agents.team_lead import warmup_team_lead_environment
+from .config import (
+    default_ticket_id,
+    load_config,
+    resolve_managed_agent_environment,
+    warm_env_file_path,
+)
 from .tools import detect_stack
 
 _GITHUB_ISSUE_URL_RE = re.compile(r"github\.com/([^/]+/[^/]+)/issues/(\d+)")
@@ -38,6 +45,11 @@ def _build_parser() -> argparse.ArgumentParser:
     subparsers.add_parser(
         "check",
         help="Verify offline configuration, stack detection, CLI tools, and root_agent wiring.",
+    )
+
+    subparsers.add_parser(
+        "warmup",
+        help="Pre-warm the Team Lead ManagedAgent remote sandbox and cache its environment_id.",
     )
 
     run_parser = subparsers.add_parser(
@@ -94,6 +106,9 @@ def _run_check() -> int:
         f"antigravity={config.antigravity_model}, "
         f"managed_agent={config.managed_agent_id}"
     )
+    resolved_env = resolve_managed_agent_environment(config)
+    env_status = f"warm ({resolved_env})" if isinstance(resolved_env, str) else "cold (on-demand remote)"
+    print(f"- managed_agent_env: {env_status}")
     print(
         f"- vertex: enabled={config.use_vertexai}, "
         f"project={config.project or '(unset)'}, "
@@ -278,12 +293,34 @@ async def _execute_run(prompt: str) -> str:
     return ""
 
 
+def _run_warmup() -> int:
+    config = load_config()
+    print(
+        f"Warming up Team Lead ManagedAgent ({config.managed_agent_id}) "
+        f"on project {config.project or '(unset)'}...",
+        flush=True,
+    )
+    t0 = time.monotonic()
+    try:
+        env_id = asyncio.run(warmup_team_lead_environment(config))
+    except Exception as exc:
+        print(f"Warmup failed: {exc}", file=sys.stderr)
+        return 1
+    elapsed = time.monotonic() - t0
+    print(f"Warm environment ready in {elapsed:.1f}s: {env_id}", flush=True)
+    print(f"Cached at {warm_env_file_path(config)} (reused automatically for 20 min).", flush=True)
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(list(argv) if argv is not None else None)
 
     if args.command == "check":
         return _run_check()
+
+    if args.command == "warmup":
+        return _run_warmup()
 
     if args.command == "run":
         gh_issue = (args.issue or "").strip()

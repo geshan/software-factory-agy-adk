@@ -31,8 +31,9 @@ uv sync
 # 2. Configure environment variables (set GOOGLE_CLOUD_PROJECT and optional GITHUB_REPO)
 cp .env.example .env
 
-# 3. Verify config, tools, gh CLI, and offline agent wiring
+# 3. Verify config, tools, gh CLI, and offline agent wiring (optional: pre-warm Team Lead sandbox)
 uv run factory check
+uv run factory warmup
 
 # 4. Run the factory unit test suite
 uv run pytest

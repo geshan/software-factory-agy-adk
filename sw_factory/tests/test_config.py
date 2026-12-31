@@ -9,9 +9,13 @@ from software_factory.config import (
     DEFAULT_LOCATION,
     DEFAULT_MANAGED_AGENT_ID,
     DEFAULT_MODEL,
+    WARM_ENV_TTL_SECONDS,
+    FactoryConfig,
     default_ticket_id,
     load_config,
+    resolve_managed_agent_environment,
     sanitize_slug,
+    save_warm_environment,
 )
 
 
@@ -23,6 +27,7 @@ def _clear_factory_env(monkeypatch: pytest.MonkeyPatch) -> None:
         "FACTORY_MODEL",
         "ANTIGRAVITY_MODEL",
         "MANAGED_AGENT_ID",
+        "MANAGED_AGENT_ENV_ID",
         "FACTORY_WORKSPACES_DIR",
         "GITHUB_REPO",
         "JIRA_URL",
@@ -172,3 +177,24 @@ def test_atlassian_auth_headers_bearer_and_basic(monkeypatch: pytest.MonkeyPatch
 def test_default_ticket_id_formats_year_to_milliseconds() -> None:
     dt = datetime(2026, 12, 28, 22, 5, 19, 456789)
     assert default_ticket_id(dt) == "ticket-20261228220519456"
+
+
+def test_warm_environment_cache_save_ttl_mismatch_and_override(tmp_path: Path) -> None:
+    cfg = FactoryConfig(project="proj-a", workspaces_dir=tmp_path)
+    assert resolve_managed_agent_environment(cfg, now=1000.0) == {"type": "remote"}
+
+    save_warm_environment(cfg, "env_warm_123", now=1000.0)
+    assert resolve_managed_agent_environment(cfg, now=1060.0) == "env_warm_123"
+
+    # Expired TTL falls back to on-demand remote environment.
+    assert resolve_managed_agent_environment(cfg, now=1000.0 + WARM_ENV_TTL_SECONDS + 1) == {"type": "remote"}
+
+    # Mismatched project or managed_agent_id ignores cache.
+    other_proj = FactoryConfig(project="proj-b", workspaces_dir=tmp_path)
+    assert resolve_managed_agent_environment(other_proj, now=1060.0) == {"type": "remote"}
+    other_agent = FactoryConfig(project="proj-a", managed_agent_id="other-agent", workspaces_dir=tmp_path)
+    assert resolve_managed_agent_environment(other_agent, now=1060.0) == {"type": "remote"}
+
+    # Explicit MANAGED_AGENT_ENV_ID overrides cache.
+    override_cfg = FactoryConfig(project="proj-a", managed_agent_env_id="env_explicit", workspaces_dir=tmp_path)
+    assert resolve_managed_agent_environment(override_cfg, now=999999.0) == "env_explicit"

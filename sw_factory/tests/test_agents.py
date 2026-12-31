@@ -27,6 +27,7 @@ from software_factory.agents import (
     build_team_lead_agent,
     parse_qa_verdict,
 )
+from software_factory.agents.team_lead import warmup_team_lead_environment
 from software_factory.config import FactoryConfig
 from software_factory.tools import create_draft_pr
 
@@ -154,6 +155,35 @@ async def test_team_lead_managed_agent_and_after_callback_scoping() -> None:
     empty_cb_ctx = CallbackContext(empty_ctx)
     team_lead.after_agent_callback(empty_cb_ctx)
     assert empty_cb_ctx.state["tech_spec"] == ""
+
+
+@pytest.mark.anyio
+async def test_warmup_team_lead_environment_caches_and_reuses_env_id(tmp_path: Path) -> None:
+    created_calls: list[dict[str, Any]] = []
+
+    class _FakeInteractions:
+        async def create(self, **kwargs: Any):
+            created_calls.append(kwargs)
+
+            async def _gen():
+                yield SimpleNamespace(interaction=SimpleNamespace(environment_id="env_prewarmed_42"))
+
+            return _gen()
+
+    class _FakeClient:
+        def __init__(self, **kwargs: Any) -> None:
+            self.kwargs = kwargs
+            self.aio = SimpleNamespace(interactions=_FakeInteractions())
+
+    cfg = FactoryConfig(project="demo-proj", workspaces_dir=tmp_path)
+    env_id = await warmup_team_lead_environment(cfg, client_factory=lambda **kw: _FakeClient(**kw))
+    assert env_id == "env_prewarmed_42"
+    assert len(created_calls) == 1
+    assert created_calls[0]["agent"] == cfg.managed_agent_id
+    assert created_calls[0]["environment"] == {"type": "remote"}
+
+    team_lead = build_team_lead_agent(cfg)
+    assert team_lead.environment == "env_prewarmed_42"
 
 
 @pytest.mark.anyio
