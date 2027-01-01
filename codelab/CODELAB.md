@@ -444,6 +444,8 @@ Let's test against [geshan/nodejs-posgresql](https://github.com/geshan/nodejs-po
 
 Once QA passes, the factory opens a Draft PR on `<YOUR_GITHUB_USERNAME>/nodejs-posgresql` and comments the PR link on issue `#1`.
 
+You can also try the factory on other issues once you fork the repo on your own username in GitHub.
+
 ## Troubleshooting
 Duration: 0:05:00
 
