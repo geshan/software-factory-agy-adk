@@ -12,7 +12,7 @@ feedback link: https://geshan.com.np
 ## Introduction
 Duration: 0:02:00
 
-In this hands-on workshop, you will run a 4-agent basic **Software Factory**  using **Google ADK**, the **Google Antigravity Python SDK (`google-antigravity`)**, **Vertex AI Gemini models**, and **`uv`** inside Google Cloud Shell.
+In this hands-on workshop, you will run a 4-agent basic **Software Factory**  using **Google ADK**, the **Google Antigravity Python SDK**, **Vertex AI Gemini models**, and **`uv`** inside Google Cloud Shell.
 
 By the end of the lab, you will:
 
@@ -147,8 +147,14 @@ Set the Git protocol in GitHub CLI to HTTPS and wire `gh` as Git's credential he
 gh config set git_protocol https
 gh auth setup-git
 ```
+You can set an environment variable called `GH_USERNAME` which will be useful for commands in the later steps by running:
 
-You can fork the repo next.
+```bash
+export GH_USERNAME=$(gh api user --jq .login)
+echo $GH_USERNAME
+```
+
+Next, you can fork the repo next.
 
 ### Fork and clone the factory
 
@@ -289,6 +295,7 @@ It will output:
 ```
 ✓ Created fork <YOUR_GITHUB_USERNAME>/sw-factory-sample-app-items-py
 ```
+
 There will be no local clone of the sample repo.
 Make note of the <YOUR_GITHUB_USERNAME>/sw-factory-sample-app-items-py repo URI.
 
@@ -296,11 +303,17 @@ In the forked repository, go to the settings page and enable `Issues` under `Fea
 
 ![Enable issues on forked repo](images/enable-issues-on-forked-repo.jpg)
 
+Alternatively, you can also enable issues on the repo by running the following command:
+
+```bash
+gh repo edit ${GH_USERNAME}/sw-factory-sample-app-items-py --enable-issues
+```
+
 Then create an issue on your fork by executing the following in the Cloud Shell:
 
 ```bash
 gh issue create \
-  --repo <YOUR_GITHUB_USERNAME>/sw-factory-sample-app-items-py \
+  --repo ${GH_USERNAME}/sw-factory-sample-app-items-py \
   --title "Add search item by title" \
   --body "It should add the following feature with tests:
 * Search for items by title with a partial match; for example, if the title is 'Recommended reading', it should show up when searched for 'reco' or 'read'
@@ -321,11 +334,11 @@ You can run walkthrough A using either the `factory` CLI or the ADK Web UI.
 
 ```bash
 uv run factory run \
-  --repo <YOUR_GITHUB_USERNAME>/sw-factory-sample-app-items-py \
+  --repo ${GH_USERNAME}/sw-factory-sample-app-items-py \
   --issue 1
 ```
 
-(You can also pass a full issue URL directly without `--repo`: `uv run factory run --issue https://github.com/<YOUR_GITHUB_USERNAME>/sw-factory-sample-app-items-py/issues/1`.)
+(You can also pass a full issue URL directly without `--repo`: `uv run factory run --issue https://github.com/${GH_USERNAME}/sw-factory-sample-app-items-py/issues/1`.)
 
 The run looks like the below:
 
@@ -354,14 +367,14 @@ The easiest way to see the draft PR is to go to the Pull Requests page of the (f
 Or you can run gh commands if you want to see them in the CLI - optional:
 
 ```bash
-gh pr list --repo <YOUR_GITHUB_USERNAME>/sw-factory-sample-app-items-py
-gh pr view <PR_NUMBER> --repo <YOUR_GITHUB_USERNAME>/sw-factory-sample-app-items-py
+gh pr list --repo ${GH_USERNAME}/sw-factory-sample-app-items-py
+gh pr view <PR_NUMBER> --repo ${GH_USERNAME}/sw-factory-sample-app-items-py
 ```
 
 Inspect the cloned repository locally:
 
 ```bash
-git -C .factory_workspaces/repos/<YOUR_GITHUB_USERNAME>-sw-factory-sample-app-items-py status
+git -C .factory_workspaces/repos/${GH_USERNAME}-sw-factory-sample-app-items-py status
 ```
 
 If QA fails after all 3 loop iterations, no draft PR is opened and the factory prints the final QA findings so you can review what failed.
@@ -409,29 +422,30 @@ Let's test against [geshan/nodejs-posgresql](https://github.com/geshan/nodejs-po
    gh repo fork geshan/nodejs-posgresql --clone=false
    ```
 
-2. In your fork's GitHub **Settings -> Features**, enable **Issues**, then create an issue matching [issue #44](https://github.com/geshan/nodejs-posgresql/issues/44):
+2. First enable issue with the gh CLI command, then create an issue matching [issue #44](https://github.com/geshan/nodejs-posgresql/issues/44):
 
    ```bash
+   gh repo edit ${GH_USERNAME}/nodejs-posgresql --enable-issues
    gh issue create \
-     --repo <YOUR_GITHUB_USERNAME>/nodejs-posgresql \
+     --repo ${GH_USERNAME}/nodejs-posgresql \
      --title "Add search by quote author" \
      --body "* Add a new feature to search by quote author, even with a partial match
    * For instance, the words 'martin' or \`fowler\` should show all quotes by the author Martin Fowler
-   * Do not add tests, only add the new feature"
+   * Add tests for the new feature with the native Node test runner"
    ```
 
 3. Run the factory on the newly created issue (`#1`) in your fork:
 
    ```bash
    uv run factory run \
-     --repo <YOUR_GITHUB_USERNAME>/nodejs-posgresql \
+     --repo ${GH_USERNAME}/nodejs-posgresql \
      --issue 1
    ```
 
 Once QA passes, the factory opens a Draft PR on `<YOUR_GITHUB_USERNAME>/nodejs-posgresql` and comments the PR link on issue `#1`.
 
 ## Troubleshooting
-Duration: 0:04:00
+Duration: 0:05:00
 
 ### Common Issues
 
@@ -490,4 +504,3 @@ gcloud projects delete software-factory-agy-adk
 ```
 
 This will delete the whole GCP project.
-
