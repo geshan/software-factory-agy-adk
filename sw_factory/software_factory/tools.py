@@ -617,3 +617,230 @@ def build_atlassian_mcp_toolset(config: FactoryConfig) -> McpToolset | None:
             timeout=20.0,
         )
     )
+
+
+def dry_run_github(
+    *,
+    repo: str = "",
+    issue_ref: str = "",
+) -> dict[str, Any]:
+    """Verify gh CLI authentication and perform one read-only GitHub GET call."""
+    if not shutil.which("gh"):
+        return {"ok": False, "stage": "binary", "error": "gh CLI is not installed or not on PATH"}
+
+    auth_res = _run_cmd(["gh", "auth", "status"], timeout=20)
+    if auth_res.returncode != 0:
+        err = (auth_res.stderr or auth_res.stdout).strip() or f"gh auth status exited with {auth_res.returncode}"
+        return {"ok": False, "stage": "auth", "error": err}
+    auth_summary = (auth_res.stdout or auth_res.stderr).strip()
+
+    clean_issue = issue_ref.strip()
+    clean_repo = _github_repo_from_target(repo) or repo.strip() or (load_config().github_repo or "")
+
+    if clean_issue:
+        issue_res = fetch_github_issue(clean_issue, repo=clean_repo)
+        if not issue_res.get("ok"):
+            return {
+                "ok": False,
+                "stage": "get",
+                "auth_summary": auth_summary,
+                "error": issue_res.get("error", "Failed to fetch GitHub issue"),
+            }
+        return {
+            "ok": True,
+            "kind": "issue",
+            "auth_summary": auth_summary,
+            "number": issue_res.get("number"),
+            "title": issue_res.get("title", ""),
+            "url": issue_res.get("url", ""),
+            "labels": issue_res.get("labels", []),
+        }
+
+    if clean_repo:
+        api_res = _run_cmd(["gh", "api", f"repos/{clean_repo}"], timeout=20)
+        if api_res.returncode != 0:
+            err = api_res.stderr.strip() or f"gh api repos/{clean_repo} exited with {api_res.returncode}"
+            return {"ok": False, "stage": "get", "auth_summary": auth_summary, "error": err}
+        try:
+            data = json.loads(api_res.stdout)
+        except json.JSONDecodeError as exc:
+            return {"ok": False, "stage": "get", "auth_summary": auth_summary, "error": f"Invalid JSON: {exc}"}
+        return {
+            "ok": True,
+            "kind": "repo",
+            "auth_summary": auth_summary,
+            "full_name": data.get("full_name", clean_repo),
+            "default_branch": data.get("default_branch", ""),
+            "private": bool(data.get("private", False)),
+            "push_access": bool((data.get("permissions") or {}).get("push", False)),
+            "url": data.get("html_url", ""),
+        }
+
+    user_res = _run_cmd(["gh", "api", "user"], timeout=20)
+    if user_res.returncode != 0:
+        err = user_res.stderr.strip() or f"gh api user exited with {user_res.returncode}"
+        return {"ok": False, "stage": "get", "auth_summary": auth_summary, "error": err}
+    try:
+        user_data = json.loads(user_res.stdout)
+    except json.JSONDecodeError as exc:
+        return {"ok": False, "stage": "get", "auth_summary": auth_summary, "error": f"Invalid JSON: {exc}"}
+    return {
+        "ok": True,
+        "kind": "user",
+        "auth_summary": auth_summary,
+        "login": user_data.get("login", ""),
+        "url": user_data.get("html_url", ""),
+    }
+
+
+def _extract_mcp_result_text(result: Any) -> tuple[bool, str]:
+    """Inspect an ADK McpToolset call response for error flags and readable text."""
+    is_error = False
+    texts: list[str] = []
+    if isinstance(result, dict):
+        is_error = bool(result.get("isError", False))
+        for item in result.get("content", []) or []:
+            if isinstance(item, dict) and item.get("text"):
+                texts.append(str(item["text"]))
+        if not texts:
+            texts.append(json.dumps(result))
+    else:
+        is_error = bool(getattr(result, "isError", False))
+        for item in getattr(result, "content", []) or []:
+            text = getattr(item, "text", None)
+            if text:
+                texts.append(str(text))
+        if not texts:
+            texts.append(str(result))
+
+    combined = "\n".join(texts).strip()
+    if not is_error and combined.startswith("{"):
+        try:
+            parsed = json.loads(combined)
+            if isinstance(parsed, dict) and parsed.get("error") is True:
+                is_error = True
+        except json.JSONDecodeError:
+            pass
+    return is_error, combined
+
+
+async def dry_run_atlassian(
+    config: FactoryConfig,
+    *,
+    issue_key: str = "",
+    site_url: str = "",
+    toolset_factory: Any = None,
+) -> dict[str, Any]:
+    """Verify Atlassian v2 remote MCP auth and perform one read-only GET tool call."""
+    if config.jira_mcp_mode() != "http" or not config.atlassian_mcp_url:
+        return {
+            "ok": False,
+            "stage": "config",
+            "error": (
+                "Atlassian v2 remote MCP is not configured. Set ATLASSIAN_MCP_URL "
+                "(e.g. https://mcp.atlassian.com/v2/mcp) plus ATLASSIAN_MCP_TOKEN "
+                "or JIRA_USERNAME + JIRA_API_TOKEN in .env."
+            ),
+        }
+
+    auth_scheme = "Bearer" if config.atlassian_mcp_token else "Basic"
+    toolset = toolset_factory(config) if toolset_factory is not None else build_atlassian_mcp_toolset(config)
+    if toolset is None:
+        return {"ok": False, "stage": "config", "error": "Failed to construct Atlassian McpToolset."}
+
+    try:
+        tools_list = await toolset.get_tools()
+        tools_by_name = {tool.name: tool for tool in tools_list}
+        tool_names = sorted(tools_by_name)
+        if not tool_names:
+            return {
+                "ok": False,
+                "stage": "handshake",
+                "url": config.atlassian_mcp_url,
+                "auth_scheme": auth_scheme,
+                "error": "Connected to MCP server but 0 tools were returned.",
+            }
+
+        resolved_site = site_url.strip() or (config.jira_url or "")
+        clean_key = issue_key.strip().upper()
+
+        if clean_key:
+            if "getJiraIssue" not in tools_by_name:
+                return {
+                    "ok": False,
+                    "stage": "get",
+                    "url": config.atlassian_mcp_url,
+                    "auth_scheme": auth_scheme,
+                    "tool_count": len(tool_names),
+                    "error": (
+                        f"getJiraIssue tool not exposed (available: {', '.join(tool_names[:8])}). "
+                        "Check ATLASSIAN_MCP_URL (omit ?tools=all)."
+                    ),
+                }
+            if not resolved_site:
+                return {
+                    "ok": False,
+                    "stage": "config",
+                    "url": config.atlassian_mcp_url,
+                    "auth_scheme": auth_scheme,
+                    "tool_count": len(tool_names),
+                    "error": "Jira site URL (cloudId) is required for getJiraIssue; pass a full Jira URL, --site, or set JIRA_URL in .env.",
+                }
+            tool_name = "getJiraIssue"
+            call_args: dict[str, Any] = {"cloudId": resolved_site, "issueIdOrKey": clean_key}
+        elif resolved_site and "searchJiraIssuesUsingJql" in tools_by_name:
+            tool_name = "searchJiraIssuesUsingJql"
+            call_args = {"cloudId": resolved_site, "jql": "ORDER BY updated DESC", "maxResults": 1}
+        elif "getAccessibleAtlassianResources" in tools_by_name:
+            tool_name = "getAccessibleAtlassianResources"
+            call_args = {}
+        elif "atlassianUserInfo" in tools_by_name:
+            tool_name = "atlassianUserInfo"
+            call_args = {}
+        else:
+            return {
+                "ok": False,
+                "stage": "get",
+                "url": config.atlassian_mcp_url,
+                "auth_scheme": auth_scheme,
+                "tool_count": len(tool_names),
+                "error": (
+                    f"No supported Jira GET tool exposed (available: {', '.join(tool_names[:8])}). "
+                    "Check ATLASSIAN_MCP_URL (omit ?tools=all)."
+                ),
+            }
+
+        raw_result = await tools_by_name[tool_name].run_async(args=call_args, tool_context=None)
+        is_error, response_text = _extract_mcp_result_text(raw_result)
+        preview = response_text[:500] + ("..." if len(response_text) > 500 else "")
+        if is_error:
+            return {
+                "ok": False,
+                "stage": "get",
+                "url": config.atlassian_mcp_url,
+                "auth_scheme": auth_scheme,
+                "tool_count": len(tool_names),
+                "tool": tool_name,
+                "error": preview or f"{tool_name} returned an error",
+            }
+
+        return {
+            "ok": True,
+            "url": config.atlassian_mcp_url,
+            "auth_scheme": auth_scheme,
+            "tool_count": len(tool_names),
+            "tool": tool_name,
+            "response_preview": preview,
+        }
+    except Exception as exc:
+        return {
+            "ok": False,
+            "stage": "connect",
+            "url": config.atlassian_mcp_url,
+            "auth_scheme": auth_scheme,
+            "error": str(exc),
+        }
+    finally:
+        close_fn = getattr(toolset, "close", None)
+        if callable(close_fn):
+            await close_fn()

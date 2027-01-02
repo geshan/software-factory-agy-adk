@@ -60,6 +60,7 @@ def test_cli_help_and_check_subcommands() -> None:
     assert "Software Factory CLI" in help_res.stdout
     assert "check" in help_res.stdout
     assert "warmup" in help_res.stdout
+    assert "dry-run" in help_res.stdout
     assert "run" in help_res.stdout
 
     check_res = subprocess.run(
@@ -90,6 +91,54 @@ def test_cli_warmup_subcommand(
     out = capsys.readouterr().out
     assert "env_warm_999" in out
     assert "managed_agent_env.json" in out
+
+
+def test_cli_dry_run_github_and_atlassian_subcommands(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    gh_calls: list[dict[str, str]] = []
+
+    def fake_gh(*, repo: str = "", issue_ref: str = "") -> dict[str, object]:
+        gh_calls.append({"repo": repo, "issue_ref": issue_ref})
+        return {
+            "ok": True,
+            "kind": "issue",
+            "number": 1,
+            "title": "Sample issue",
+            "url": "https://github.com/acme/app/issues/1",
+            "labels": ["enhancement"],
+        }
+
+    monkeypatch.setattr(cli, "dry_run_github", fake_gh)
+    rc_gh = cli.main(["dry-run", "github", "--issue", "https://github.com/acme/app/issues/1"])
+    assert rc_gh == 0
+    assert gh_calls == [{"repo": "acme/app", "issue_ref": "https://github.com/acme/app/issues/1"}]
+    assert "GitHub Dry-Run OK" in capsys.readouterr().out
+
+    atl_calls: list[dict[str, str]] = []
+
+    async def fake_atl(cfg: FactoryConfig, *, issue_key: str = "", site_url: str = "") -> dict[str, object]:
+        atl_calls.append({"issue_key": issue_key, "site_url": site_url})
+        return {
+            "ok": True,
+            "url": "https://mcp.atlassian.com/v2/mcp",
+            "auth_scheme": "Bearer",
+            "tool_count": 26,
+            "tool": "getJiraIssue",
+            "response_preview": '{"key": "PROJ-42"}',
+        }
+
+    monkeypatch.setattr(cli, "load_config", lambda: FactoryConfig(atlassian_mcp_url="https://mcp.atlassian.com/v2/mcp", atlassian_mcp_token="tok"))
+    monkeypatch.setattr(cli, "dry_run_atlassian", fake_atl)
+    rc_atl = cli.main(["dry-run", "atlassian", "--issue", "https://acme.atlassian.net/browse/PROJ-42"])
+    assert rc_atl == 0
+    assert atl_calls == [{"issue_key": "PROJ-42", "site_url": "https://acme.atlassian.net"}]
+    assert "Atlassian Dry-Run OK" in capsys.readouterr().out
+
+    # Unsupported provider fails cleanly with argparse exit code 2.
+    with pytest.raises(SystemExit) as exc_unknown:
+        cli.main(["dry-run", "unknown"])
+    assert exc_unknown.value.code == 2
 
 
 def test_cli_run_requires_issue_and_repo_and_delegates(

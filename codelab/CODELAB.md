@@ -422,15 +422,20 @@ Let's test against [geshan/nodejs-posgresql](https://github.com/geshan/nodejs-po
    gh repo fork geshan/nodejs-posgresql --clone=false
    ```
 
-2. First enable issue with the gh CLI command, then create an issue matching [issue #44](https://github.com/geshan/nodejs-posgresql/issues/44):
+2. First enable issue with the gh CLI command: 
+
+```bash
+   gh repo edit ${GH_USERNAME}/nodejs-posgresql --enable-issues
+```
+
+Then, create an issue matching [issue #44](https://github.com/geshan/nodejs-posgresql/issues/44) by running:
 
    ```bash
-   gh repo edit ${GH_USERNAME}/nodejs-posgresql --enable-issues
    gh issue create \
      --repo ${GH_USERNAME}/nodejs-posgresql \
      --title "Add search by quote author" \
      --body "* Add a new feature to search by quote author, even with a partial match
-   * For instance, the words 'martin' or \`fowler\` should show all quotes by the author Martin Fowler
+   * For instance, the words 'martin' or 'fowler' should show all quotes by the author Martin Fowler
    * Add tests for the new feature with the native Node test runner"
    ```
 

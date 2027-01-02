@@ -5,6 +5,7 @@ import re
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from google.adk.sessions.state import State
@@ -19,6 +20,8 @@ from software_factory.tools import (
     comment_on_github_issue,
     create_draft_pr,
     detect_stack,
+    dry_run_atlassian,
+    dry_run_github,
     fetch_github_issue,
     get_git_diff,
     prepare_workspace,
@@ -511,3 +514,160 @@ def test_prepare_workspace_tracks_ticket_source_without_stale_bleed(
     res4 = prepare_workspace(repo=f"file://{bare}", ticket_id="issue-9", tool_context=ctx)
     assert res4["ticket_source"] == ""
     assert ctx.state["jira_issue_key"] == ""
+
+
+def test_dry_run_github_user_repo_issue_and_auth_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("GITHUB_REPO", raising=False)
+    monkeypatch.setattr("software_factory.tools.shutil.which", lambda name: "/usr/bin/gh" if name == "gh" else None)
+
+    # 1. Auth failure
+    monkeypatch.setattr(
+        "software_factory.tools._run_cmd",
+        lambda args, cwd=None, timeout=120: subprocess.CompletedProcess(args, 1, "", "not logged in"),
+    )
+    auth_fail = dry_run_github()
+    assert auth_fail["ok"] is False
+    assert auth_fail["stage"] == "auth"
+
+    # 2. User, repo, and issue GET paths
+    def fake_run(args: list[str], cwd: Path | str | None = None, timeout: int = 120) -> subprocess.CompletedProcess[str]:
+        if args[:3] == ["gh", "auth", "status"]:
+            return subprocess.CompletedProcess(args, 0, "Logged in as octocat", "")
+        if args == ["gh", "api", "user"]:
+            return subprocess.CompletedProcess(
+                args, 0, json.dumps({"login": "octocat", "html_url": "https://github.com/octocat"}), ""
+            )
+        if args == ["gh", "api", "repos/acme/app"]:
+            return subprocess.CompletedProcess(
+                args,
+                0,
+                json.dumps(
+                    {
+                        "full_name": "acme/app",
+                        "default_branch": "main",
+                        "private": False,
+                        "permissions": {"push": True},
+                        "html_url": "https://github.com/acme/app",
+                    }
+                ),
+                "",
+            )
+        if args[:3] == ["gh", "issue", "view"]:
+            return subprocess.CompletedProcess(
+                args,
+                0,
+                json.dumps(
+                    {
+                        "number": 7,
+                        "title": "Add search",
+                        "body": "Details",
+                        "url": "https://github.com/acme/app/issues/7",
+                        "labels": [{"name": "feature"}],
+                    }
+                ),
+                "",
+            )
+        return subprocess.CompletedProcess(args, 1, "", "unexpected cmd")
+
+    monkeypatch.setattr("software_factory.tools._run_cmd", fake_run)
+
+    user_res = dry_run_github()
+    assert user_res["ok"] is True
+    assert user_res["kind"] == "user"
+    assert user_res["login"] == "octocat"
+
+    repo_res = dry_run_github(repo="acme/app")
+    assert repo_res["ok"] is True
+    assert repo_res["kind"] == "repo"
+    assert repo_res["push_access"] is True
+
+    issue_res = dry_run_github(repo="acme/app", issue_ref="7")
+    assert issue_res["ok"] is True
+    assert issue_res["kind"] == "issue"
+    assert issue_res["number"] == 7
+    assert issue_res["title"] == "Add search"
+
+
+@pytest.mark.anyio
+async def test_dry_run_atlassian_config_success_and_mcp_error() -> None:
+    # 1. Missing config fails fast
+    unconfigured = await dry_run_atlassian(FactoryConfig())
+    assert unconfigured["ok"] is False
+    assert unconfigured["stage"] == "config"
+
+    class _FakeTool:
+        def __init__(self, name: str, result: Any, calls: list[dict[str, Any]]) -> None:
+            self.name = name
+            self._result = result
+            self._calls = calls
+
+        async def run_async(self, *, args: dict[str, Any], tool_context: Any) -> Any:
+            self._calls.append({"tool": self.name, "args": args})
+            return self._result
+
+    class _FakeToolset:
+        def __init__(self, tools: list[_FakeTool]) -> None:
+            self._tools = tools
+            self.closed = False
+
+        async def get_tools(self) -> list[_FakeTool]:
+            return self._tools
+
+        async def close(self) -> None:
+            self.closed = True
+
+    # 2. Successful getJiraIssue GET call via Bearer token
+    calls: list[dict[str, Any]] = []
+    ts_ok = _FakeToolset(
+        [
+            _FakeTool(
+                "getJiraIssue",
+                {"content": [{"type": "text", "text": '{"key": "PROJ-42", "summary": "Add search"}'}], "isError": False},
+                calls,
+            )
+        ]
+    )
+    cfg = FactoryConfig(
+        atlassian_mcp_url="https://mcp.atlassian.com/v2/mcp",
+        atlassian_mcp_token="svc-tok",
+        jira_url="https://acme.atlassian.net",
+    )
+    ok_res = await dry_run_atlassian(cfg, issue_key="PROJ-42", toolset_factory=lambda _c: ts_ok)
+    assert ok_res["ok"] is True
+    assert ok_res["auth_scheme"] == "Bearer"
+    assert ok_res["tool"] == "getJiraIssue"
+    assert "PROJ-42" in ok_res["response_preview"]
+    assert calls == [{"tool": "getJiraIssue", "args": {"cloudId": "https://acme.atlassian.net", "issueIdOrKey": "PROJ-42"}}]
+    assert ts_ok.closed is True
+
+    # 3. MCP isError response (e.g. API token permission denied) surfaces as ok=False
+    err_calls: list[dict[str, Any]] = []
+    ts_err = _FakeToolset(
+        [
+            _FakeTool(
+                "searchJiraIssuesUsingJql",
+                {
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": '{"error":true,"message":"You don\'t have permission to connect via API token."}',
+                        }
+                    ],
+                    "isError": True,
+                },
+                err_calls,
+            )
+        ]
+    )
+    basic_cfg = FactoryConfig(
+        atlassian_mcp_url="https://mcp.atlassian.com/v2/mcp",
+        jira_url="https://acme.atlassian.net",
+        jira_username="dev@example.com",
+        jira_api_token="tok",
+    )
+    err_res = await dry_run_atlassian(basic_cfg, toolset_factory=lambda _c: ts_err)
+    assert err_res["ok"] is False
+    assert err_res["stage"] == "get"
+    assert err_res["auth_scheme"] == "Basic"
+    assert "permission to connect via API token" in err_res["error"]
+    assert ts_err.closed is True

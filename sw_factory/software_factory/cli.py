@@ -25,7 +25,7 @@ from .config import (
     resolve_managed_agent_environment,
     warm_env_file_path,
 )
-from .tools import detect_stack
+from .tools import detect_stack, dry_run_atlassian, dry_run_github
 
 _GITHUB_ISSUE_URL_RE = re.compile(r"github\.com/([^/]+/[^/]+)/issues/(\d+)")
 _JIRA_ISSUE_URL_RE = re.compile(
@@ -50,6 +50,42 @@ def _build_parser() -> argparse.ArgumentParser:
     subparsers.add_parser(
         "warmup",
         help="Pre-warm the Team Lead ManagedAgent remote sandbox and cache its environment_id.",
+    )
+
+    dry_run_parser = subparsers.add_parser(
+        "dry-run",
+        help="Verify provider auth and test a read-only GET API call (github or atlassian).",
+    )
+    dry_run_subparsers = dry_run_parser.add_subparsers(dest="provider", required=True)
+
+    gh_dry_parser = dry_run_subparsers.add_parser(
+        "github",
+        help="Verify GitHub CLI auth and test a read-only GET API call (user, repo, or issue).",
+    )
+    gh_dry_parser.add_argument(
+        "--repo",
+        default="",
+        help="Optional GitHub repository in owner/repo format (defaults to GITHUB_REPO in .env or authenticated user).",
+    )
+    gh_dry_parser.add_argument(
+        "--issue",
+        default="",
+        help="Optional GitHub issue number or full GitHub issue URL to GET.",
+    )
+
+    atlassian_dry_parser = dry_run_subparsers.add_parser(
+        "atlassian",
+        help="Verify Atlassian v2 remote MCP auth and test a read-only GET tool call.",
+    )
+    atlassian_dry_parser.add_argument(
+        "--issue",
+        default="",
+        help="Optional Jira issue key or URL to fetch via getJiraIssue (e.g. PROJ-42 or https://your-domain.atlassian.net/browse/PROJ-42).",
+    )
+    atlassian_dry_parser.add_argument(
+        "--site",
+        default="",
+        help="Optional Atlassian site URL/cloudId (defaults to --issue URL origin or JIRA_URL in .env).",
     )
 
     run_parser = subparsers.add_parser(
@@ -312,6 +348,70 @@ def _run_warmup() -> int:
     return 0
 
 
+def _run_dry_run_github(args: argparse.Namespace) -> int:
+    issue_ref = (args.issue or "").strip()
+    repo = (args.repo or "").strip()
+    if not repo and issue_ref:
+        url_match = _GITHUB_ISSUE_URL_RE.search(issue_ref)
+        if url_match:
+            repo = url_match.group(1)
+
+    res = dry_run_github(repo=repo, issue_ref=issue_ref)
+    if not res.get("ok"):
+        print(f"GitHub dry-run FAILED ({res.get('stage', 'error')}): {res.get('error', 'unknown error')}", file=sys.stderr)
+        return 1
+
+    print("GitHub Dry-Run OK")
+    kind = res.get("kind")
+    if kind == "issue":
+        labels = ", ".join(res.get("labels", [])) or "none"
+        print(f"- get: issue #{res.get('number')}: {res.get('title')}")
+        print(f"- url: {res.get('url')}")
+        print(f"- labels: {labels}")
+    elif kind == "repo":
+        print(f"- get: repo {res.get('full_name')} (default_branch={res.get('default_branch')}, private={res.get('private')}, push_access={res.get('push_access')})")
+        print(f"- url: {res.get('url')}")
+    else:
+        print(f"- get: authenticated user @{res.get('login')}")
+        print(f"- url: {res.get('url')}")
+    return 0
+
+
+def _run_dry_run_atlassian(args: argparse.Namespace) -> int:
+    config = load_config()
+    raw_issue = (args.issue or "").strip()
+    issue_key = _extract_jira_key(raw_issue) if raw_issue else ""
+    if raw_issue and not issue_key:
+        print(
+            "Atlassian dry-run FAILED (args): could not extract Jira key from --issue "
+            "(pass a key like PROJ-42 or a URL with /browse/<KEY> or selectedIssue=<KEY>).",
+            file=sys.stderr,
+        )
+        return 1
+
+    site_url = (args.site or "").strip() or (_extract_jira_site_url(raw_issue) if raw_issue else "")
+    res = asyncio.run(dry_run_atlassian(config, issue_key=issue_key, site_url=site_url))
+    if not res.get("ok"):
+        details = f"url={res['url']}, auth={res['auth_scheme']}" if res.get("url") else ""
+        prefix = f" ({res.get('stage', 'error')}{', ' + details if details else ''})"
+        print(f"Atlassian dry-run FAILED{prefix}: {res.get('error', 'unknown error')}", file=sys.stderr)
+        return 1
+
+    print("Atlassian Dry-Run OK")
+    print(f"- url: {res.get('url')}")
+    print(f"- auth: {res.get('auth_scheme')}")
+    print(f"- mcp_tools: {res.get('tool_count')}")
+    print(f"- get_tool: {res.get('tool')}")
+    print(f"- response: {res.get('response_preview')}")
+    return 0
+
+
+_DRY_RUN_HANDLERS = {
+    "github": _run_dry_run_github,
+    "atlassian": _run_dry_run_atlassian,
+}
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(list(argv) if argv is not None else None)
@@ -321,6 +421,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.command == "warmup":
         return _run_warmup()
+
+    if args.command == "dry-run":
+        return _DRY_RUN_HANDLERS[args.provider](args)
 
     if args.command == "run":
         gh_issue = (args.issue or "").strip()
